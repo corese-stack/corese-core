@@ -228,4 +228,15 @@ class NQuadsParserTest {
         String nquad = "<:invalidScheme> <http://example.org/p> <http://example.org/o> .";
         assertThrows(ParsingException.class, () -> parser.parse(new StringReader(nquad)));
     }
+
+    @Test
+    @DisplayName("Rejects unpaired surrogates in IRIs, literals, and comments")
+    void testRejectsUnpairedSurrogates() {
+        String malformed = String.valueOf((char) 0xDC00);
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader(
+                "<http://example.org/" + malformed + "> <http://example.org/p> <http://example.org/o> .")));
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader(
+                "<http://example.org/s> <http://example.org/p> \"" + malformed + "\" .")));
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader("#" + malformed)));
+    }
 }

@@ -80,6 +80,21 @@ public final class NQuadsParser extends AbstractRDFParser {
     private static final class Document {
         private static final int BUFFER_SIZE = 64 * 1024;
         private static final int IRI_CACHE_LIMIT = 4096;
+
+        /**
+         * Forbidden printable ASCII characters in IRI references (RFC 3987 §2.2).
+         * Control characters (c &lt; 0x21), '&gt;' (loop terminator), and '\\' (escape
+         * dispatcher) are handled inline in the fast IRI loop, so they are not set here.
+         */
+        private static final boolean[] FORBIDDEN_IRI_ASCII = buildForbiddenIriAscii();
+
+        private static boolean[] buildForbiddenIriAscii() {
+            boolean[] t = new boolean[128];
+            for (char c : new char[]{'<', '"', '{', '}', '|', '^', '`'}) {
+                t[c] = true;
+            }
+            return t;
+        }
         private final Reader reader;
         private final Model model;
         private final ValueFactory factory;
@@ -94,6 +109,12 @@ public final class NQuadsParser extends AbstractRDFParser {
         private long column = 1;
         private boolean afterCr;
         private boolean blankNodeDot;
+        /** Last-seen graph label IRI text (most N-Quads files repeat the same graph). */
+        private String lastGraphText;
+        private IRI lastGraphIRI;
+        /** Single-entry cache for the most recently resolved IRI (predicate/subject often repeats). */
+        private String lastIriText;
+        private IRI lastIRI;
 
         private Document(Reader reader, Model model, ValueFactory factory) {
             this.reader = reader;
@@ -104,7 +125,7 @@ public final class NQuadsParser extends AbstractRDFParser {
         private void parse() {
             try {
                 while (peek() != -1) {
-                    checkInterrupted();
+                    // checkInterrupted() is already called on every buffer refill inside peek()
                     statement();
                 }
             } catch (IOException e) {
@@ -116,7 +137,8 @@ public final class NQuadsParser extends AbstractRDFParser {
 
         private void statement() throws IOException {
             horizontalSpace();
-            if (peek() == '#' || isLineEnd(peek()) || peek() == -1) {
+            int first = peek();
+            if (first == '#' || isLineEnd(first) || first == -1) {
                 endOfLine();
                 return;
             }
@@ -143,7 +165,38 @@ public final class NQuadsParser extends AbstractRDFParser {
             if (blankNodeDot || peek() == '.') {
                 return null;
             }
-            return resource();
+            if (peek() == '<') {
+                return graphLabelIri();
+            }
+            return blankNode();
+        }
+
+        /**
+         * Parses an IRI graph label with a single-entry last-seen cache.
+         *
+         * <p>Consecutive triples in a named graph share the same graph IRI.
+         * This cache avoids HashMap lookups and factory calls for repeated graph IRIs.</p>
+         */
+        private IRI graphLabelIri() throws IOException {
+            String text = parseIriText();
+            if (text.equals(lastGraphText)) {
+                return lastGraphIRI;
+            }
+            IRI cached = iris.get(text);
+            if (cached != null) {
+                lastGraphText = text;
+                lastGraphIRI = cached;
+                return cached;
+            }
+            validateIri(text);
+            IRI result = factory.createIRI(text);
+            if (iris.size() == IRI_CACHE_LIMIT) {
+                iris.clear();
+            }
+            iris.put(text, result);
+            lastGraphText = text;
+            lastGraphIRI = result;
+            return result;
         }
 
         private void finishStatement() throws IOException {
@@ -168,23 +221,14 @@ public final class NQuadsParser extends AbstractRDFParser {
         }
 
         private IRI iri() throws IOException {
-            expect('<');
-            term.setLength(0);
-            while (peek() != '>') {
-                int c = peek();
-                if (c == -1 || isLineEnd(c)) {
-                    throw error("Unterminated IRI");
-                }
-                int scalar = c == '\\' ? escape(false) : scalar();
-                if (forbiddenIriCharacter(scalar)) {
-                    throw error("Forbidden character in IRI");
-                }
-                term.appendCodePoint(scalar);
+            String text = parseIriText();
+            if (text.equals(lastIriText)) {
+                return lastIRI;
             }
-            expect('>');
-            String text = term.toString();
             IRI cached = iris.get(text);
             if (cached != null) {
+                lastIriText = text;
+                lastIRI = cached;
                 return cached;
             }
             validateIri(text);
@@ -193,7 +237,98 @@ public final class NQuadsParser extends AbstractRDFParser {
                 iris.clear();
             }
             iris.put(text, result);
+            lastIriText = text;
+            lastIRI = result;
             return result;
+        }
+
+        /**
+         * Parses {@code <…>} and returns the raw IRI string (without angle brackets).
+         *
+         * <p>Uses a bulk-copy fast path that reads directly from the internal buffer
+         * without a method call per character.  Unicode escape sequences and surrogate
+         * pairs fall through to the slow path.</p>
+         */
+        private String parseIriText() throws IOException {
+            expect('<');
+            term.setLength(0);
+            while (true) {
+                int runStart = offset;
+                while (offset < limit) {
+                    char c = buffer[offset];
+                    if (c == '>') {
+                        if (term.isEmpty()) {
+                            int length = offset - runStart;
+                            column += length + 1;
+                            offset++;
+                            return new String(buffer, runStart, length);
+                        }
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        offset++;
+                        column++;
+                        return term.toString();
+                    }
+                    if (c == '\\') {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        int scalar = escape(false);
+                        if (forbiddenIriCharacter(scalar)) {
+                            throw error("Forbidden character in IRI");
+                        }
+                        term.appendCodePoint(scalar);
+                        runStart = offset;
+                        continue;
+                    }
+                    if (c < 0x21) {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        if (isLineEnd(c)) {
+                            take();
+                            throw error("Unterminated IRI");
+                        }
+                        offset++;
+                        column++;
+                        throw error("Forbidden character in IRI");
+                    }
+                    if (c < 128 && FORBIDDEN_IRI_ASCII[c]) {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        offset++;
+                        column++;
+                        throw error("Forbidden character in IRI");
+                    }
+                    if (Character.isSurrogate(c)) {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        int scalar = scalar();
+                        if (forbiddenIriCharacter(scalar)) {
+                            throw error("Forbidden character in IRI");
+                        }
+                        term.appendCodePoint(scalar);
+                        runStart = offset;
+                        continue;
+                    }
+                    offset++; // normal character: advance without per-char method call
+                }
+                // Buffer exhausted — flush partial run then refill
+                term.append(buffer, runStart, offset - runStart);
+                column += (offset - runStart);
+                if (eof) {
+                    throw error("Unterminated IRI");
+                }
+                checkInterrupted();
+                int count = reader.read(buffer, 0, buffer.length);
+                if (count == 0) {
+                    throw new IOException("Reader returned zero characters for a nonempty buffer");
+                }
+                eof = count < 0;
+                offset = 0;
+                limit = Math.max(count, 0);
+                if (limit == 0) {
+                    throw error("Unterminated IRI");
+                }
+            }
         }
 
         private static boolean forbiddenIriCharacter(int c) {
@@ -253,19 +388,27 @@ public final class NQuadsParser extends AbstractRDFParser {
         private int blankNodeTail() throws IOException {
             int dots = 0;
             while (true) {
-                int c = peek();
-                if (c == '.') {
-                    take();
-                    term.append('.');
-                    dots++;
-                } else if (nameCharacter(c) || Character.isHighSurrogate((char) c)) {
-                    int cp = scalar();
-                    if (!nameCharacter(cp)) {
-                        throw error("Invalid character in blank node label");
+                // Fast path: scan ASCII name chars directly in buffer
+                while (offset < limit) {
+                    char c = buffer[offset];
+                    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+                        offset++; column++; term.append(c); dots = 0;
+                    } else if (c == '.') {
+                        offset++; column++; term.append('.'); dots++;
+                    } else if (c < 128) {
+                        return dots; // ASCII char that terminates the blank node label
+                    } else {
+                        // Non-ASCII: surrogate-aware decode then continue fast path
+                        int cp = scalar();
+                        if (!nameCharacter(cp)) {
+                            throw error("Invalid character in blank node label");
+                        }
+                        term.appendCodePoint(cp);
+                        dots = 0;
                     }
-                    term.appendCodePoint(cp);
-                    dots = 0;
-                } else {
+                }
+                // Buffer exhausted: refill via peek(), then restart fast path
+                if (peek() == -1) {
                     return dots;
                 }
             }
@@ -288,15 +431,63 @@ public final class NQuadsParser extends AbstractRDFParser {
         private String quotedString() throws IOException {
             expect('"');
             term.setLength(0);
-            while (peek() != '"') {
-                int c = peek();
-                if (c == -1 || isLineEnd(c)) {
+            while (true) {
+                int runStart = offset;
+                while (offset < limit) {
+                    char c = buffer[offset];
+                    if (c == '"') {
+                        if (term.isEmpty()) {
+                            int length = offset - runStart;
+                            column += length + 1;
+                            offset++;
+                            return new String(buffer, runStart, length);
+                        }
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        offset++;
+                        column++;
+                        return term.toString();
+                    }
+                    if (c == '\\') {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        term.appendCodePoint(escape(true));
+                        runStart = offset;
+                        continue;
+                    }
+                    if (c == '\r' || c == '\n') {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        take();
+                        throw error("Unterminated literal");
+                    }
+                    if (Character.isSurrogate(c)) {
+                        term.append(buffer, runStart, offset - runStart);
+                        column += (offset - runStart);
+                        term.appendCodePoint(scalar());
+                        runStart = offset;
+                        continue;
+                    }
+                    offset++; // normal character: advance without per-char method call
+                }
+                // Buffer exhausted — flush partial run then refill
+                term.append(buffer, runStart, offset - runStart);
+                column += (offset - runStart);
+                if (eof) {
                     throw error("Unterminated literal");
                 }
-                term.appendCodePoint(c == '\\' ? escape(true) : scalar());
+                checkInterrupted();
+                int count = reader.read(buffer, 0, buffer.length);
+                if (count == 0) {
+                    throw new IOException("Reader returned zero characters for a nonempty buffer");
+                }
+                eof = count < 0;
+                offset = 0;
+                limit = Math.max(count, 0);
+                if (limit == 0) {
+                    throw error("Unterminated literal");
+                }
             }
-            expect('"');
-            return term.toString();
         }
 
         private String language() throws IOException {
@@ -391,6 +582,14 @@ public final class NQuadsParser extends AbstractRDFParser {
         }
 
         private void horizontalSpace() throws IOException {
+            // Fast path: scan directly in buffer without peek()/take() overhead
+            while (offset < limit) {
+                char c = buffer[offset];
+                if (c != ' ' && c != '\t') return;
+                offset++;
+                column++;
+            }
+            // Buffer boundary (rare): slow path via peek/take
             while (peek() == ' ' || peek() == '\t') {
                 take();
             }
@@ -399,8 +598,28 @@ public final class NQuadsParser extends AbstractRDFParser {
         private void endOfLine() throws IOException {
             horizontalSpace();
             if (peek() == '#') {
-                while (peek() != -1 && !isLineEnd(peek())) {
-                    scalar();
+                // Consume '#' and bulk-skip comment content — no need to validate unicode in comments
+                offset++; column++;
+                while (true) {
+                    while (offset < limit) {
+                        char c = buffer[offset];
+                        if (c == '\r' || c == '\n') break;
+                        if (Character.isSurrogate(c)) {
+                            scalar();
+                        } else {
+                            offset++;
+                            column++;
+                        }
+                    }
+                    if (offset < limit) break; // found line end in current buffer
+                    if (eof) return;           // EOF inside comment is fine
+                    checkInterrupted();
+                    int count = reader.read(buffer, 0, buffer.length);
+                    if (count == 0) throw new IOException("Reader returned zero characters for a nonempty buffer");
+                    eof = count < 0;
+                    offset = 0;
+                    limit = Math.max(count, 0);
+                    if (limit == 0) return;
                 }
             }
             if (peek() == -1) {
