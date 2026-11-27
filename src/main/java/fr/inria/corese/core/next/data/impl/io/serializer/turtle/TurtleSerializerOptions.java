@@ -1,7 +1,6 @@
 package fr.inria.corese.core.next.data.impl.io.serializer.turtle;
 
 import fr.inria.corese.core.next.data.api.io.option.IOOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LineEndingOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractTFamilyOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeStyle;
 
@@ -10,7 +9,7 @@ import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeStyle;
  * This class extends {@link AbstractTFamilyOptions} and provides specific defaults
  * and options tailored for Turtle, such as using collections and anonymous blank nodes.
  *
- * <p>Use the {@link Builder} class to create instances of {@code TurtleConfig}.
+ * <p>Use the {@link Builder} class to create instances of {@code TurtleSerializerOptions}.
  * A predefined default configuration is available via {@link #defaultConfig()}.</p>
  */
 public class TurtleSerializerOptions extends AbstractTFamilyOptions {
@@ -26,7 +25,7 @@ public class TurtleSerializerOptions extends AbstractTFamilyOptions {
 
     /**
      * Public Builder for {@link TurtleSerializerOptions}.
-     * Provides a fluent API for constructing {@code TurtleConfig} instances with default values
+     * Provides a fluent API for constructing {@code TurtleSerializerOptions} instances with default values
      * specific to the Turtle format.
      */
     public static final class Builder extends AbstractTFamilyOptions.AbstractTFamilyBuilder<Builder> {
@@ -46,20 +45,12 @@ public class TurtleSerializerOptions extends AbstractTFamilyOptions {
          */
         public Builder(IOOptions otherOption) {
             super(otherOption);
-            if(otherOption instanceof LineEndingOptions lineEndingOptions) {
-                lineEnding(lineEndingOptions.getLineEnding());
-            }
-            if(otherOption instanceof AbstractTFamilyOptions abstractTFamilyOptions) {
-                validateURIs(abstractTFamilyOptions.validateURIs());
-                useCollections(abstractTFamilyOptions.useCollections());
-                blankNodeStyle(abstractTFamilyOptions.getBlankNodeStyle());
-            }
         }
 
         /**
          * Builds and returns a new {@link TurtleSerializerOptions} instance with the current builder settings.
          *
-         * @return A new {@code TurtleConfig} instance.
+         * @return A new {@code TurtleSerializerOptions} instance.
          */
         @Override
         public TurtleSerializerOptions build() {
@@ -72,7 +63,7 @@ public class TurtleSerializerOptions extends AbstractTFamilyOptions {
      * This provides a convenient way to get a standard Turtle configuration without
      * manually building it.
      *
-     * @return A {@code TurtleConfig} instance with default settings.
+     * @return A {@code TurtleSerializerOptions} instance with default settings.
      */
     public static TurtleSerializerOptions defaultConfig() {
         return new Builder().build();

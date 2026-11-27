@@ -35,7 +35,6 @@ public final class RDFSerializerOptions implements
     private final LiteralDatatypePolicy literalDatatypePolicy;
     private final String indent;
     private final boolean prettyPrint;
-    private final int maxLineLength;
     private final boolean sortSubjects;
     private final boolean sortPredicates;
     private final boolean sortObjects;
@@ -51,7 +50,6 @@ public final class RDFSerializerOptions implements
         this.literalDatatypePolicy = builder.literalDatatypePolicy;
         this.indent = builder.indent;
         this.prettyPrint = builder.prettyPrint;
-        this.maxLineLength = builder.maxLineLength;
         this.sortSubjects = builder.sortSubjects;
         this.sortPredicates = builder.sortPredicates;
         this.sortObjects = builder.sortObjects;
@@ -96,11 +94,6 @@ public final class RDFSerializerOptions implements
     }
 
     @Override
-    public int getMaxLineLength() {
-        return maxLineLength;
-    }
-
-    @Override
     public boolean sortSubjects() {
         return sortSubjects;
     }
@@ -142,7 +135,6 @@ public final class RDFSerializerOptions implements
         private LiteralDatatypePolicy literalDatatypePolicy = LiteralDatatypePolicy.MINIMAL;
         private boolean prettyPrint = true;
         private String indent = "    ";
-        private int maxLineLength = 80;
         private boolean sortSubjects;
         private boolean sortPredicates;
         private boolean sortObjects;
@@ -181,14 +173,6 @@ public final class RDFSerializerOptions implements
 
         public Builder indent(String indent) {
             this.indent = Objects.requireNonNull(indent, "indent");
-            return this;
-        }
-
-        public Builder maxLineLength(int maxLineLength) {
-            if (maxLineLength < 1) {
-                throw new IllegalArgumentException("maxLineLength must be positive");
-            }
-            this.maxLineLength = maxLineLength;
             return this;
         }
 

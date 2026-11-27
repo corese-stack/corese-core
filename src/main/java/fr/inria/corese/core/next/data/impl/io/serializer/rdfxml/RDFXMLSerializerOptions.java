@@ -2,6 +2,8 @@ package fr.inria.corese.core.next.data.impl.io.serializer.rdfxml;
 
 import fr.inria.corese.core.next.data.api.io.option.IOOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.PrettyPrintOptions;
+import fr.inria.corese.core.next.data.api.io.serializer.option.GraphStyleOptions;
+import fr.inria.corese.core.next.data.api.io.serializer.option.DatatypePolicyOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.UsesPrefixOptions;
 import fr.inria.corese.core.next.data.impl.namespace.PrefixHandler;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractSerializerOptions;
@@ -33,11 +35,9 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
     private final PrefixHandler prefixHandler;
     private final boolean prettyPrint;
     private final String indent;
-    private final int maxLineLength;
     private final boolean sortSubjects;
     private final boolean sortPredicates;
     private final boolean sortObjects;
-    private final boolean useMultilineLiterals;
 
     private RDFXMLSerializerOptions(Builder builder) {
         super(builder);
@@ -48,11 +48,9 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
         this.prefixHandler = Objects.requireNonNull(builder.prefixHandler, "PrefixHandler cannot be null");
         this.prettyPrint = builder.prettyPrint;
         this.indent = Objects.requireNonNull(builder.indent, "Indentation string cannot be null");
-        this.maxLineLength = builder.maxLineLength;
         this.sortSubjects = builder.sortSubjects;
         this.sortPredicates = builder.sortPredicates;
         this.sortObjects = builder.sortObjects;
-        this.useMultilineLiterals = builder.useMultilineLiterals;
 
     }
 
@@ -117,16 +115,6 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
     }
 
     /**
-     * Returns the maximum desired line length before the serializer attempts to break lines.
-     *
-     * @return The maximum line length.
-     */
-    @Override
-    public int getMaxLineLength() {
-        return maxLineLength;
-    }
-
-    /**
      * Checks if subjects should be sorted alphabetically in the output.
      *
      * @return {@code true} if subject sorting is enabled, {@code false} otherwise.
@@ -152,15 +140,6 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
     }
 
     /**
-     * Checks if multi-line literal syntax should be used.
-     *
-     * @return {@code true} if multi-line literals are enabled, {@code false} otherwise.
-     */
-    public boolean useMultilineLiterals() {
-        return useMultilineLiterals;
-    }
-
-    /**
      * Public Builder for {@link RDFXMLSerializerOptions}.
      * Provides a fluent API for constructing {@code RDFXMLSerializerOptions} instances with default values
      * specific to the RDF/XML format.
@@ -172,11 +151,9 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
         private PrefixHandler prefixHandler = new PrefixHandler(true);
         private boolean prettyPrint = true;
         private String indent = SerializationConstants.DEFAULT_INDENTATION;
-        private int maxLineLength = 0;
         private boolean sortSubjects = false;
         private boolean sortPredicates = false;
         private boolean sortObjects = false;
-        private boolean useMultilineLiterals = true;
 
 
         /**
@@ -193,9 +170,14 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
         /** Creates RDF/XML options from the shared public RDF options. */
         public Builder(IOOptions otherOptions) {
             super(otherOptions);
-            literalDatatypePolicy(LiteralDatatypePolicy.ALWAYS_TYPED);
+            if (!(otherOptions instanceof DatatypePolicyOptions)) {
+                literalDatatypePolicy(LiteralDatatypePolicy.ALWAYS_TYPED);
+            }
             trailingDot(false);
             escapeUnicode(false);
+            if (otherOptions instanceof GraphStyleOptions graphOptions) {
+                usePrefixes(graphOptions.usePrefixes());
+            }
             if (otherOptions instanceof UsesPrefixOptions prefixOptions) {
                 usePrefixes(prefixOptions.usePrefixes());
                 autoDeclarePrefixes(prefixOptions.autoDeclarePrefixes());
@@ -207,7 +189,6 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
             if (otherOptions instanceof PrettyPrintOptions prettyOptions) {
                 prettyPrint(prettyOptions.prettyPrint());
                 indent(prettyOptions.getIndent());
-                maxLineLength(prettyOptions.getMaxLineLength());
                 sortSubjects(prettyOptions.sortSubjects());
                 sortPredicates(prettyOptions.sortPredicates());
                 sortObjects(prettyOptions.sortObjects());
@@ -314,17 +295,6 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
         }
 
         /**
-         * Sets the maximum desired line length before the serializer attempts to break lines.
-         *
-         * @param maxLineLength The maximum line length.
-         * @return The builder instance for fluent chaining.
-         */
-        public Builder maxLineLength(int maxLineLength) {
-            this.maxLineLength = maxLineLength;
-            return self();
-        }
-
-        /**
          * Sets whether subjects should be sorted alphabetically in the output.
          *
          * @param sortSubjects {@code true} to enable subject sorting, {@code false} otherwise.
@@ -348,17 +318,6 @@ public class RDFXMLSerializerOptions extends AbstractSerializerOptions implement
 
         public Builder sortObjects(boolean sortObjects) {
             this.sortObjects = sortObjects;
-            return self();
-        }
-
-        /**
-         * Sets whether multi-line literal syntax should be used.
-         *
-         * @param useMultilineLiterals {@code true} to enable multi-line literals, {@code false} otherwise.
-         * @return The builder instance for fluent chaining.
-         */
-        public Builder useMultilineLiterals(boolean useMultilineLiterals) {
-            this.useMultilineLiterals = useMultilineLiterals;
             return self();
         }
 

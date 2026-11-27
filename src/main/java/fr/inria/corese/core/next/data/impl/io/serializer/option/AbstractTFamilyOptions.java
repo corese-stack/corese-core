@@ -83,11 +83,6 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
      */
     protected final String indent;
     /**
-     * The maximum desired line length before the serializer attempts to break lines.
-     * This helps ensure readability by preventing very long lines in the output.
-     */
-    protected final int maxLineLength;
-    /**
      * Whether triples should be grouped by subject in the output (e.g., using ';' and '.').
      * This organizes the output logically around subjects, improving readability.
      */
@@ -132,7 +127,6 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
 
         this.prettyPrint = builder.prettyPrint;
         this.indent = Objects.requireNonNull(builder.indent, "Indentation string cannot be null");
-        this.maxLineLength = builder.maxLineLength;
         this.groupBySubject = builder.groupBySubject;
         this.sortSubjects = builder.sortSubjects;
         this.sortPredicates = builder.sortPredicates;
@@ -249,16 +243,6 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
     }
 
     /**
-     * Returns the maximum desired line length before the serializer attempts to break lines.
-     *
-     * @return The maximum line length.
-     */
-    @Override
-    public int getMaxLineLength() {
-        return maxLineLength;
-    }
-
-    /**
      * Checks if triples should be grouped by subject in the output.
      *
      * @return {@code true} if grouping by subject is enabled, {@code false} otherwise.
@@ -313,16 +297,13 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
         protected PrefixHandler prefixHandler = new PrefixHandler(true);
         protected boolean useCompactTriples = true;
         protected boolean useRdfTypeShortcut = true;
-        // Default to false for complexity, specific formats can override
         protected boolean useCollections = false;
-        // Default to NAMED (safer for initial impl), specific formats can override
         protected BlankNodeStyle blankNodeStyle = BlankNodeStyle.NAMED;
         protected boolean useMultilineLiterals = true;
 
         // Pretty-Printing Defaults
         protected boolean prettyPrint = true;
         protected String indent = SerializationConstants.DEFAULT_INDENTATION;
-        protected int maxLineLength = 80;
         protected boolean groupBySubject = true;
         protected boolean sortSubjects = false;
         protected boolean sortPredicates = false;
@@ -336,11 +317,13 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
             if(otherOptions instanceof AbstractTFamilyOptions otherTFamilyOptions) {
                 this.useRdfTypeShortcut = otherTFamilyOptions.useRdfTypeShortcut();
                 this.useCollections = otherTFamilyOptions.useCollections();
+                this.useCompactTriples = otherTFamilyOptions.useCompactTriples();
+                this.groupBySubject = otherTFamilyOptions.groupBySubject();
             }
             if(otherOptions instanceof GraphStyleOptions graphStyleOptions) {
                 this.usePrefixes = graphStyleOptions.usePrefixes();
                 this.useMultilineLiterals = graphStyleOptions.useMultilineLiterals();
-                this.blankNodeStyle = graphStyleOptions.getBlankNodeStyle();
+                this.blankNodeStyle = Objects.requireNonNull(graphStyleOptions.getBlankNodeStyle());
             }
             if(otherOptions instanceof UsesPrefixOptions usesPrefixOptions) {
                 this.usePrefixes = usesPrefixOptions.usePrefixes();
@@ -353,7 +336,6 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
             if(otherOptions instanceof PrettyPrintOptions prettyPrintOptions) {
                 this.indent = Objects.requireNonNull(prettyPrintOptions.getIndent());
                 this.prettyPrint = prettyPrintOptions.prettyPrint();
-                this.maxLineLength = prettyPrintOptions.getMaxLineLength();
                 this.sortSubjects = prettyPrintOptions.sortSubjects();
                 this.sortPredicates = prettyPrintOptions.sortPredicates();
                 this.sortObjects = prettyPrintOptions.sortObjects();
@@ -515,17 +497,6 @@ public abstract class AbstractTFamilyOptions extends AbstractSerializerOptions i
          */
         public S indent(String indent) {
             this.indent = Objects.requireNonNull(indent);
-            return self();
-        }
-
-        /**
-         * Sets the maximum desired line length before the serializer attempts to break lines.
-         *
-         * @param maxLineLength The maximum line length.
-         * @return The builder instance for fluent chaining.
-         */
-        public S maxLineLength(int maxLineLength) {
-            this.maxLineLength = maxLineLength;
             return self();
         }
 

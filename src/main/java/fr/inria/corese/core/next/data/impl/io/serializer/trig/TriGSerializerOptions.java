@@ -9,7 +9,7 @@ import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeStyle;
  * This class extends {@link AbstractTFamilyOptions} and provides specific defaults
  * and options tailored for TriG, which extends Turtle with named graphs.
  *
- * <p>Use the {@link Builder} class to create instances of {@code TriGConfig}.
+ * <p>Use the {@link Builder} class to create instances of {@code TriGSerializerOptions}.
  * A predefined default configuration is available via {@link #defaultConfig()}.</p>
  */
 public class TriGSerializerOptions extends AbstractTFamilyOptions {
@@ -25,7 +25,7 @@ public class TriGSerializerOptions extends AbstractTFamilyOptions {
 
     /**
      * Public Builder for {@link TriGSerializerOptions}.
-     * Provides a fluent API for constructing {@code TriGConfig} instances with default values
+     * Provides a fluent API for constructing {@code TriGSerializerOptions} instances with default values
      * specific to the TriG format.
      */
     public static final class Builder extends AbstractTFamilyOptions.AbstractTFamilyBuilder<Builder> {
@@ -36,22 +36,20 @@ public class TriGSerializerOptions extends AbstractTFamilyOptions {
             includeContext(true);
             blankNodeStyle(BlankNodeStyle.NAMED);
             useCollections(false);
-
-
-         }
+        }
 
         /** Creates TriG options from the shared public RDF options. */
         public Builder(IOOptions otherOptions) {
             super(otherOptions);
-            includeContext(true);
-            blankNodeStyle(BlankNodeStyle.NAMED);
-            useCollections(false);
+            if (!(otherOptions instanceof TriGSerializerOptions)) {
+                includeContext(true);
+            }
         }
 
         /**
          * Builds and returns a new {@link TriGSerializerOptions} instance with the current builder settings.
          *
-         * @return A new {@code TriGConfig} instance.
+         * @return A new {@code TriGSerializerOptions} instance.
          */
         @Override
         public TriGSerializerOptions build() {
@@ -64,7 +62,7 @@ public class TriGSerializerOptions extends AbstractTFamilyOptions {
      * This provides a convenient way to get a standard TriG configuration without
      * manually building it.
      *
-     * @return A {@code TriGConfig} instance with default settings.
+     * @return A {@code TriGSerializerOptions} instance with default settings.
      */
     public static TriGSerializerOptions defaultConfig() {
         return new Builder().build();

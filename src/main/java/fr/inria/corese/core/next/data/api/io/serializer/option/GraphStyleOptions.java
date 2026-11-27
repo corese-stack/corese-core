@@ -1,28 +1,18 @@
 package fr.inria.corese.core.next.data.api.io.serializer.option;
 
-/**
- * Options that control the high-level rendering style of graph-oriented RDF
- * serializers (Turtle, TriG, RDF/XML). They are silently ignored for flat
- * line-based formats (N-Triples, N-Quads).
- */
+/** Syntax preferences; formats apply only the settings their syntax supports. */
 public interface GraphStyleOptions {
 
     /**
-     * Returns whether prefix declarations should be used to shorten IRIs.
-     * When {@code false}, all IRIs are written in full {@code <…>} form.
+     * Enables abbreviated IRIs in Turtle/TriG and prefixed property names in RDF/XML.
+     * Disabling this uses full IRIs in Turtle/TriG and inline default XML namespaces
+     * for RDF/XML properties. The required rdf XML namespace remains declared.
      */
     boolean usePrefixes();
 
-    /**
-     * Returns whether long literal values may be written using triple-quote
-     * syntax ({@code """…"""}) instead of escaping newlines.
-     */
+    /** Allows triple-quoted strings in Turtle and TriG. */
     boolean useMultilineLiterals();
 
-    /**
-     * Returns the preferred style for blank nodes in the output.
-     *
-     * @see BlankNodeStyle
-     */
+    /** Prefers shorthand in Turtle/TriG where it preserves blank node identity. */
     BlankNodeStyle getBlankNodeStyle();
 }

@@ -20,28 +20,22 @@ public interface PrettyPrintOptions {
     boolean prettyPrint();
 
     /**
-     * Returns the maximum desired line length before the serializer attempts to break lines.
-     *
-     * @return The maximum line length.
-     */
-    int getMaxLineLength();
-
-    /**
-     * Checks if subjects should be sorted alphabetically in the output.
+     * Orders subjects by term kind and lexical form.
      *
      * @return {@code true} if subject sorting is enabled, {@code false} otherwise.
      */
     boolean sortSubjects();
 
     /**
-     * Checks if predicates should be sorted alphabetically within a subject group.
+     * Orders predicates lexically within each subject.
      *
      * @return {@code true} if predicate sorting is enabled, {@code false} otherwise.
      */
     boolean sortPredicates();
 
     /**
-     * Checks if objects should be sorted alphabetically within a predicate group.
+     * Orders objects by term kind, lexical form, language and datatype.
+     * Sorting preserves RDF terms; it does not compare numeric values.
      *
      * @return {@code true} if object sorting is enabled, {@code false} otherwise.
      */

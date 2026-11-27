@@ -1,6 +1,9 @@
 package fr.inria.corese.core.next.data.impl.io.serializer.option;
 
 import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
+import fr.inria.corese.core.next.data.api.io.serializer.option.PrettyPrintOptions;
+import fr.inria.corese.core.next.data.api.io.serializer.option.DatatypePolicyOptions;
+import fr.inria.corese.core.next.data.api.io.option.IOOptions;
 
 /**
  * An abstract base class for serialization configurations of N-Family RDF formats (e.g., N-Triples, N-Quads).
@@ -67,18 +70,43 @@ public abstract class AbstractNFamilyOptions extends AbstractSerializerOptions {
             super.escapeUnicode = true;
         }
 
-        public S sortSubjects(boolean v) { this.sortSubjects = v; return self(); }
-        public S sortPredicates(boolean v) { this.sortPredicates = v; return self(); }
-        public S sortObjects(boolean v) { this.sortObjects = v; return self(); }
+        protected AbstractNFamilyBuilder(IOOptions options) {
+            super(options);
+            if (!(options instanceof AbstractSerializerOptions)) {
+                escapeUnicode = true;
+            }
+            if (!(options instanceof DatatypePolicyOptions)) {
+                literalDatatypePolicy = LiteralDatatypePolicy.ALWAYS_TYPED;
+            }
+            if (options instanceof AbstractNFamilyOptions family) {
+                sortSubjects = family.sortSubjects();
+                sortPredicates = family.sortPredicates();
+                sortObjects = family.sortObjects();
+            } else if (options instanceof PrettyPrintOptions pretty) {
+                sortSubjects = pretty.sortSubjects();
+                sortPredicates = pretty.sortPredicates();
+                sortObjects = pretty.sortObjects();
+            }
+        }
 
-        /**
-         * Convenience method: sets sortSubjects, sortPredicates, and sortObjects to the same value.
-         */
-        public S sortStatements(boolean v) {
-            this.sortSubjects = v;
-            this.sortPredicates = v;
-            this.sortObjects = v;
+        public S sortSubjects(boolean enabled) {
+            sortSubjects = enabled;
             return self();
+        }
+
+        public S sortPredicates(boolean enabled) {
+            sortPredicates = enabled;
+            return self();
+        }
+
+        public S sortObjects(boolean enabled) {
+            sortObjects = enabled;
+            return self();
+        }
+
+        /** Enables or disables all three sort keys. */
+        public S sortStatements(boolean enabled) {
+            return sortSubjects(enabled).sortPredicates(enabled).sortObjects(enabled);
         }
 
         /**

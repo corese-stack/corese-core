@@ -1,13 +1,14 @@
 package fr.inria.corese.core.next.data.impl.io.serializer.nquads;
 
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractNFamilyOptions;
+import fr.inria.corese.core.next.data.api.io.option.IOOptions;
 
 /**
  * Configuration for N-Quads serialization format.
  * This class extends {@link AbstractNFamilyOptions} and provides specific defaults
- * and options tailored for N-Quads, which extends N-Quads with named graphs.
+ * and options tailored for N-Quads, which extends N-Triples with named graphs.
  *
- * <p>Use the {@link Builder} class to create instances of {@code NQuadsConfig}.
+ * <p>Use the {@link Builder} class to create instances of {@code NQuadsSerializerOptions}.
  * A predefined default configuration is available via {@link #defaultConfig()}.</p>
  */
 public class NQuadsSerializerOptions extends AbstractNFamilyOptions {
@@ -23,7 +24,7 @@ public class NQuadsSerializerOptions extends AbstractNFamilyOptions {
 
     /**
      * Public Builder for {@link NQuadsSerializerOptions}.
-     * Provides a fluent API for constructing {@code NQuadsConfig} instances with default values
+     * Provides a fluent API for constructing {@code NQuadsSerializerOptions} instances with default values
      * specific to the N-Quads format.
      */
     public static final class Builder extends AbstractNFamilyOptions.AbstractNFamilyBuilder<Builder> {
@@ -34,10 +35,16 @@ public class NQuadsSerializerOptions extends AbstractNFamilyOptions {
             includeContext(true);
         }
 
+        /** Copies shared options while retaining NQuads syntax defaults. */
+        public Builder(IOOptions options) {
+            super(options);
+            includeContext(true);
+        }
+
         /**
          * Builds and returns a new {@link NQuadsSerializerOptions} instance with the current builder settings.
          *
-         * @return A new {@code NQuadsConfig} instance.
+         * @return A new {@code NQuadsSerializerOptions} instance.
          */
         @Override
         public NQuadsSerializerOptions build() {
@@ -50,7 +57,7 @@ public class NQuadsSerializerOptions extends AbstractNFamilyOptions {
      * This provides a convenient way to get a standard N-Quads configuration without
      * manually building it.
      *
-     * @return A {@code NQuadsConfig} instance with default settings.
+     * @return A {@code NQuadsSerializerOptions} instance with default settings.
      */
     public static NQuadsSerializerOptions defaultConfig() {
         return new Builder().build();
