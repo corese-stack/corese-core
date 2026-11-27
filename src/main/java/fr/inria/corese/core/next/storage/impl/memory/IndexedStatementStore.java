@@ -66,7 +66,7 @@ final class IndexedStatementStore
     /**
      * Upper bound on the batch-wide initial canonicalization reservation.
      */
-    private static final int MAX_INITIAL_STAGING_TERMS = 49_152;
+    private static final int MAX_INITIAL_STAGING_TERMS = 150_000;
     /**
      * Shared lifecycle monitor and committed database state.
      */
@@ -693,9 +693,7 @@ final class IndexedStatementStore
             boolean published = false;
             try {
                 final long[] added = { 0 };
-                staged.forEach((graph, stagedPartition) -> {
-                    added[0] += mergeStagedPartition(target, replacement, graph, stagedPartition);
-                });
+                staged.forEach((graph, stagedPartition) -> added[0] += mergeStagedPartition(target, replacement, graph, stagedPartition));
                 if (added[0] != 0) {
                     replacement.size += added[0];
                     target.release();
@@ -729,23 +727,46 @@ final class IndexedStatementStore
             final StagedPartition stagedPartition) {
         final TripleIndex additions = stagedPartition.statements;
         final GraphPartition existing = target.graphs.get(graph);
-        final TripleIndex merged = existing == null ? additions : existing.spo.copy();
-        final long before = merged.size();
-        if (existing != null) {
-            additions.visit(StatementPattern.matchAll(), s -> {
-                merged.add(s, existing.context);
-                return false;
-            });
-        }
-        final long count = existing == null ? merged.size() : merged.size() - before;
-        if (count != 0) {
-            final GraphPartition built = GraphPartition.build(merged, existing == null ? graph : existing.context,
-                    existing == null ? replacement.nextOrdinal++ : existing.ordinal);
-            if (existing != null) {
-                existing.references--;
+        if (existing == null) {
+            // First encounter for this graph: build all three indexes from scratch.
+            final long count = additions.size();
+            if (count != 0) {
+                replacement.graphs.put(graph, GraphPartition.build(additions, graph, replacement.nextOrdinal++));
             }
-            replacement.graphs.put(graph, built);
+            return count;
         }
+        // Incremental merge: copy SPO and add only new statements (same as before),
+        // but update POS and OSP incrementally instead of rebuilding them from scratch.
+        // This reduces secondary-index work from O(K²·N) to O(K·N) across K flushes.
+        final TripleIndex merged = existing.spo.copy();
+        // Pre-seed staging from OSP roots so that singleton-third object keys reuse the original
+        // canonical TermKey objects rather than creating new ones during the lazy SPO seeding.
+        merged.initStaging(existing.osp);
+        final List<Statement> incoming = new ArrayList<>();
+        additions.visit(StatementPattern.matchAll(), s -> {
+            if (merged.add(s, existing.context)) {
+                incoming.add(s);
+            }
+            return false;
+        });
+        final long count = incoming.size();
+        if (count == 0) {
+            return 0;
+        }
+        // After merged.add() the staging terms hold all canonical keys; use them for POS/OSP.
+        final TripleIndex pos = existing.pos.copy();
+        final TripleIndex osp = existing.osp.copy();
+        for (final Statement s : incoming) {
+            final TermKey sub  = merged.canonicalKey(s.getSubject());
+            final TermKey pred = merged.canonicalKey(s.getPredicate());
+            final TermKey obj  = merged.canonicalKey(s.getObject());
+            final Statement shared = StatementCapture.sharedStatement(s, sub, pred, obj, existing.context);
+            pos.add(shared, sub, pred, obj, merged);
+            osp.add(shared, sub, pred, obj, merged);
+        }
+        merged.finishStaging();
+        existing.references--;
+        replacement.graphs.put(graph, new GraphPartition(existing.context, existing.ordinal, merged, pos, osp));
         return count;
     }
 
@@ -771,13 +792,9 @@ final class IndexedStatementStore
      * @param context    canonical graph identifier; null denotes the default graph
      * @param statements unpublished SPO staging
      */
-    private record StagedPartition(/**
-                                    * Canonical graph identifier; null denotes the default graph.
-                                    */
-    Resource context, /**
-                       * Unpublished graph-local SPO staging.
-                       */
-    TripleIndex statements) {
+    private record StagedPartition(
+            Resource context,
+            TripleIndex statements) {
     }
 
     /**

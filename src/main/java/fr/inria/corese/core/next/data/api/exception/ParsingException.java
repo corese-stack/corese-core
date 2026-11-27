@@ -39,4 +39,16 @@ public class ParsingException extends CoreseException {
     public ParsingException(Throwable cause) {
         super(cause);
     }
+
+    /**
+     * Creates a lightweight ParsingException without a stack trace.
+     * Use in lenient-parsing hot paths where the exception is immediately caught
+     * and discarded — skipping stack-trace capture avoids per-invalid-line O(depth) cost.
+     *
+     * @param message           the detail message
+     * @param writableStackTrace {@code false} to suppress stack-trace capture
+     */
+    public ParsingException(String message, boolean writableStackTrace) {
+        super(message, writableStackTrace);
+    }
 }

@@ -16,9 +16,10 @@ public abstract class AbstractIRI implements IRI, Comparable<IRI> {
     @Serial
     private static final long serialVersionUID = -1005683238501772511L;
 
-    private final String value;
-    private final String namespace;
-    private final String localName;
+    // Non-final to allow custom readObject() to set them during deserialization.
+    private String value;
+    private String namespace;
+    private String localName;
     private transient int cachedHash;
 
     /**
@@ -32,8 +33,23 @@ public abstract class AbstractIRI implements IRI, Comparable<IRI> {
             throw new IncorrectFormatException("IRI '" + fullIRI + "' must be a valid IRI");
         }
         this.value = fullIRI;
-        this.namespace = IRIUtils.guessNamespace(fullIRI);
-        this.localName = IRIUtils.guessLocalName(fullIRI);
+        int split = IRIUtils.splitPosition(fullIRI);
+        this.namespace = split >= 0 ? fullIRI.substring(0, split + 1) : fullIRI;
+        this.localName = split >= 0 ? fullIRI.substring(split + 1) : "";
+    }
+
+    /**
+     * Trusted constructor — skips IRI format validation.
+     * For use only by components (e.g. parsers) that have already validated the IRI.
+     *
+     * @param fullIRI a pre-validated IRI string
+     * @param trusted ignored marker; pass {@code null}
+     */
+    protected AbstractIRI(String fullIRI, Void trusted) {
+        this.value = fullIRI;
+        int split = IRIUtils.splitPosition(fullIRI);
+        this.namespace = split >= 0 ? fullIRI.substring(0, split + 1) : fullIRI;
+        this.localName = split >= 0 ? fullIRI.substring(split + 1) : "";
     }
 
     /**
@@ -72,7 +88,6 @@ public abstract class AbstractIRI implements IRI, Comparable<IRI> {
 
     @Override
     public String stringValue() {
-        // Fallback to reconstructed string for legacy serialized streams where value was null
         return this.value != null ? this.value : (this.namespace + this.localName);
     }
 
@@ -96,10 +111,12 @@ public abstract class AbstractIRI implements IRI, Comparable<IRI> {
     public int hashCode() {
         int h = this.cachedHash;
         if (h == 0) {
+            // Always use the canonical split for consistent hashing regardless of constructor.
             String val = stringValue();
-            String canonicalNs = IRIUtils.guessNamespace(val);
-            String canonicalLn = IRIUtils.guessLocalName(val);
-            h = computeCanonicalHash(canonicalNs, canonicalLn);
+            int split = IRIUtils.splitPosition(val);
+            String ns = split >= 0 ? val.substring(0, split + 1) : val;
+            String ln = split >= 0 ? val.substring(split + 1) : "";
+            h = computeCanonicalHash(ns, ln);
             if (h == 0) {
                 h = 1;
             }
@@ -115,7 +132,14 @@ public abstract class AbstractIRI implements IRI, Comparable<IRI> {
 
     @Serial
     private void readObject(ObjectInputStream stream) throws IOException, ClassNotFoundException {
-        stream.defaultReadObject();
-        // cachedHash is transient and will be lazily recomputed on first hashCode() call
+        ObjectInputStream.GetField fields = stream.readFields();
+        this.namespace = (String) fields.get("namespace", null);
+        this.localName = (String) fields.get("localName", null);
+        this.value = (String) fields.get("value", null);
+        if (this.value == null) {
+            // Legacy serialized format: only namespace + localName were stored, not value.
+            this.value = (namespace != null ? namespace : "") + (localName != null ? localName : "");
+        }
+        // cachedHash is transient and will be lazily recomputed on first hashCode() call.
     }
 }

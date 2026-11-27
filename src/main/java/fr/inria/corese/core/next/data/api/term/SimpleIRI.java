@@ -32,6 +32,19 @@ public final class SimpleIRI extends AbstractIRI {
     }
 
     /**
+     * Creates an IRI from a pre-validated string, skipping format validation.
+     * For use only by components (e.g. parsers) that have already validated the IRI.
+     */
+    public static SimpleIRI createTrusted(String fullIRI) {
+        return new SimpleIRI(fullIRI, (Void) null);
+    }
+
+    private SimpleIRI(String fullIRI, Void trusted) {
+        super(fullIRI, trusted);
+        cachedHash = 31 * (31 * 7 + getNamespace().hashCode()) + getLocalName().hashCode();
+    }
+
+    /**
      * Creates an IRI from a namespace and a local name.
      *
      * @param namespace the namespace of the IRI

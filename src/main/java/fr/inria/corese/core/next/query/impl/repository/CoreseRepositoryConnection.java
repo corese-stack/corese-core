@@ -45,14 +45,18 @@ import fr.inria.corese.core.next.storage.api.model.StatementPattern;
 import fr.inria.corese.core.next.storage.api.transaction.Transaction;
 import fr.inria.corese.core.next.storage.api.transaction.TransactionManager;
 
+import fr.inria.corese.core.next.data.api.io.option.RDFParsingOptions;
+
 import java.util.Objects;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.function.Consumer;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.io.OutputStream;
 import java.io.Writer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -127,18 +131,53 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
         importData(format, contexts, rdfParser -> rdfParser.parse(source, baseIRI));
     }
 
+    @Override
+    public void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(options, "options");
+        try (InputStream input = Files.newInputStream(source)) {
+            String baseIRI = source.toAbsolutePath().normalize().toUri().toString();
+            importDataDirect(format, options, contexts, rdfParser -> rdfParser.parse(input, baseIRI));
+        } catch (IOException failure) {
+            throw new RepositoryException("Could not read RDF from " + source, failure);
+        }
+    }
+
     private void importData(RDFFormat format, Resource[] contexts, Consumer<RDFParser> action) {
         checkOpen();
         Objects.requireNonNull(format, "format");
         Objects.requireNonNull(contexts, "contexts");
         RepositoryImportModel target = new RepositoryImportModel(
-                StorageModels.create(storage), getValueFactory(), contexts);
+                StorageModels.create(storage), getValueFactory(), contexts, storage.mutations());
         RDFParser rdfParser = RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory());
         if (isActive()) {
-            action.accept(rdfParser);
+            try {
+                action.accept(rdfParser);
+            } finally {
+                target.flush();
+            }
         } else {
-            inTransaction(connection -> action.accept(rdfParser));
+            inTransaction(connection -> { action.accept(rdfParser); target.flush(); });
         }
+    }
+
+    /**
+     * Imports RDF data directly into the store without an implicit transaction.
+     * Triples are written to the committed state immediately (like {@link #add}),
+     * which avoids the snapshot-copy and merge overhead of the transactional path.
+     * Callers that require atomicity must start their own transaction beforehand.
+     */
+    private void importDataDirect(RDFFormat format, RDFParsingOptions options, Resource[] contexts,
+                                   Consumer<RDFParser> action) {
+        checkOpen();
+        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(contexts, "contexts");
+        RepositoryImportModel target = new RepositoryImportModel(
+                StorageModels.create(storage), getValueFactory(), contexts, storage.mutations());
+        RDFParser rdfParser = RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory(), options);
+        action.accept(rdfParser);
+        target.flush();
     }
 
     @Override

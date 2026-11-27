@@ -70,13 +70,14 @@ public final class NTriplesParser extends AbstractRDFParser {
 
     @Override
     public void parse(Reader reader, String baseURI) throws ParsingException {
-        new Document(Objects.requireNonNull(reader, "reader"), getModel(), getValueFactory()).parse();
+        boolean lenient = getConfig() instanceof NTriplesParserOptions opts && opts.isLenientIriValidation();
+        new Document(Objects.requireNonNull(reader, "reader"), getModel(), getValueFactory(), lenient).parse();
     }
 
     /** All mutable parsing state is local to a single document. */
     private static final class Document {
         private static final int BUFFER_SIZE = 64 * 1024;
-        private static final int IRI_CACHE_LIMIT = 4096;
+        private static final int IRI_CACHE_LIMIT = 65536;
 
         /**
          * Forbidden printable ASCII characters in IRI references (RFC 3987 §2.2).
@@ -109,23 +110,49 @@ public final class NTriplesParser extends AbstractRDFParser {
         /** Single-entry cache for the most recently resolved IRI (predicate/subject often repeats). */
         private String lastIriText;
         private IRI lastIRI;
+        private final boolean lenient;
+        /** Pre-allocated sentinel reused for every skipped line in lenient mode (no allocation, no stack trace). */
+        private final ParsingException lenientSkip;
 
-        private Document(Reader reader, Model model, ValueFactory factory) {
+        private Document(Reader reader, Model model, ValueFactory factory, boolean lenient) {
             this.reader = reader;
             this.model = model;
             this.factory = factory;
+            this.lenient = lenient;
+            this.lenientSkip = lenient ? new ParsingException("", false) : null;
         }
 
         private void parse() {
             try {
                 while (peek() != -1) {
                     // checkInterrupted() is already called on every buffer refill inside peek()
-                    statement();
+                    if (lenient) {
+                        try {
+                            statement();
+                        } catch (ParsingException e) {
+                            if (e != lenientSkip) throw e;
+                            skipRestOfLine();
+                        }
+                    } else {
+                        statement();
+                    }
                 }
             } catch (IOException e) {
                 throw new ParsingException(location("Failed to read N-Triples input"), e);
             } catch (IllegalArgumentException | IncorrectFormatException e) {
                 throw new ParsingException(location("Value factory rejected RDF term: " + e.getMessage()), e);
+            }
+        }
+
+        /** Skips the remainder of the current line (including the line terminator). */
+        private void skipRestOfLine() throws IOException {
+            int c;
+            while ((c = peek()) != -1 && !isLineEnd(c)) {
+                take();
+            }
+            if (isLineEnd(peek())) {
+                int ending = take();
+                if (ending == '\r' && peek() == '\n') take();
             }
         }
 
@@ -177,7 +204,7 @@ public final class NTriplesParser extends AbstractRDFParser {
                 return cached;
             }
             validateIri(text);
-            IRI result = factory.createIRI(text);
+            IRI result = factory.createTrustedIRI(text);
             if (iris.size() == IRI_CACHE_LIMIT) {
                 iris.clear();
             }
@@ -632,7 +659,7 @@ public final class NTriplesParser extends AbstractRDFParser {
         }
 
         private ParsingException error(String message) {
-            return new ParsingException(location(message));
+            return lenient ? lenientSkip : new ParsingException(location(message));
         }
 
         private String location(String message) {

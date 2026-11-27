@@ -79,6 +79,10 @@ class NQuadsParserTest {
                 default -> mock(IRI.class);
             };
         });
+        // createTrustedIRI is a default interface method; Mockito does not call default methods
+        // on mocks automatically, so we stub it explicitly to delegate to the stubbed createIRI.
+        lenient().when(mockValueFactory.createTrustedIRI(anyString())).thenAnswer(invocation ->
+                mockValueFactory.createIRI(invocation.getArgument(0)));
 
         lenient().when(mockValueFactory.createBNode(anyString())).thenAnswer(invocation -> {
             String label = invocation.getArgument(0);

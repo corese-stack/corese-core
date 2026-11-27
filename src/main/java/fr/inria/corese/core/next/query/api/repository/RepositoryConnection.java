@@ -19,6 +19,8 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.io.OutputStream;
 import java.io.Writer;
+import fr.inria.corese.core.next.data.api.io.option.RDFParsingOptions;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -121,6 +123,27 @@ public interface RepositoryConnection extends AutoCloseable {
             throw new RepositoryException("Could not read RDF from " + source, failure);
         }
     }
+
+    /**
+     * Loads a file with an explicit format and parsing options. Unlike
+     * {@link #load(Path, RDFFormat, Resource...)}, this overload does not wrap the
+     * import in an implicit transaction: triples are written directly to the store,
+     * matching the per-triple semantics of {@link #add(Statement)}. Callers that
+     * need atomicity should start their own transaction before calling this method.
+     *
+     * <p>This overload is intended for high-throughput bulk imports where the
+     * caller controls transaction boundaries and may need format-specific options
+     * such as lenient IRI validation for N-Triples and N-Quads.</p>
+     *
+     * @param source   RDF file, opened and closed by this method
+     * @param format   explicit format, independent of the file extension
+     * @param options  format-specific parsing options (e.g. lenient IRI validation)
+     * @param contexts target graphs, or none to preserve source contexts
+     * @throws NullPointerException if any argument is {@code null}
+     * @throws RepositoryException if the file cannot be read
+     * @throws fr.inria.corese.core.next.data.api.exception.ParsingException if parsing fails
+     */
+    void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts);
 
     /**
      * Loads a caller-owned byte stream without an external base IRI.

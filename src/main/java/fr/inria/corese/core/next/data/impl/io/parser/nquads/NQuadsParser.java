@@ -73,13 +73,14 @@ public final class NQuadsParser extends AbstractRDFParser {
 
     @Override
     public void parse(Reader reader, String baseURI) throws ParsingException {
-        new Document(Objects.requireNonNull(reader, "reader"), getModel(), getValueFactory()).parse();
+        boolean lenient = getConfig() instanceof NQuadsParserOptions opts && opts.isLenientIriValidation();
+        new Document(Objects.requireNonNull(reader, "reader"), getModel(), getValueFactory(), lenient).parse();
     }
 
     /** All mutable parsing state is local to a single document. */
     private static final class Document {
         private static final int BUFFER_SIZE = 64 * 1024;
-        private static final int IRI_CACHE_LIMIT = 4096;
+        private static final int IRI_CACHE_LIMIT = 65536;
 
         /**
          * Forbidden printable ASCII characters in IRI references (RFC 3987 §2.2).
@@ -112,26 +113,61 @@ public final class NQuadsParser extends AbstractRDFParser {
         /** Last-seen graph label IRI text (most N-Quads files repeat the same graph). */
         private String lastGraphText;
         private IRI lastGraphIRI;
-        /** Single-entry cache for the most recently resolved IRI (predicate/subject often repeats). */
+        /** char[] snapshot of lastGraphText for zero-allocation buffer comparison. */
+        private char[] lastGraphChars = new char[0];
+        private int lastGraphLen = 0;
+        /** Single-entry cache for the most recently resolved predicate IRI (predicates repeat on every triple). */
+        private String lastPredicateText;
+        private IRI lastPredicateIRI;
+        /** char[] snapshot of lastPredicateText for zero-allocation buffer comparison. */
+        private char[] lastPredicateChars = new char[0];
+        private int lastPredicateLen = 0;
+        /** Single-entry cache for the most recently resolved IRI (subject/object sometimes repeats consecutively). */
         private String lastIriText;
         private IRI lastIRI;
+        private final boolean lenient;
+        /** Pre-allocated sentinel reused for every skipped line in lenient mode (no allocation, no stack trace). */
+        private final ParsingException lenientSkip;
 
-        private Document(Reader reader, Model model, ValueFactory factory) {
+        private Document(Reader reader, Model model, ValueFactory factory, boolean lenient) {
             this.reader = reader;
             this.model = model;
             this.factory = factory;
+            this.lenient = lenient;
+            this.lenientSkip = lenient ? new ParsingException("", false) : null;
         }
 
         private void parse() {
             try {
                 while (peek() != -1) {
                     // checkInterrupted() is already called on every buffer refill inside peek()
-                    statement();
+                    if (lenient) {
+                        try {
+                            statement();
+                        } catch (ParsingException e) {
+                            if (e != lenientSkip) throw e;
+                            skipRestOfLine();
+                        }
+                    } else {
+                        statement();
+                    }
                 }
             } catch (IOException e) {
                 throw new ParsingException(location("Failed to read N-Quads input"), e);
             } catch (IllegalArgumentException | IncorrectFormatException e) {
                 throw new ParsingException(location("Value factory rejected RDF term: " + e.getMessage()), e);
+            }
+        }
+
+        /** Skips the remainder of the current line (including the line terminator). */
+        private void skipRestOfLine() throws IOException {
+            int c;
+            while ((c = peek()) != -1 && !isLineEnd(c)) {
+                take();
+            }
+            if (isLineEnd(peek())) {
+                int ending = take();
+                if (ending == '\r' && peek() == '\n') take();
             }
         }
 
@@ -147,7 +183,7 @@ public final class NQuadsParser extends AbstractRDFParser {
                 throw error("Expected predicate IRI");
             }
             horizontalSpace();
-            IRI predicate = iri();
+            IRI predicate = predicateIri();
             horizontalSpace();
             Value object = object();
             horizontalSpace();
@@ -175,28 +211,67 @@ public final class NQuadsParser extends AbstractRDFParser {
          * Parses an IRI graph label with a single-entry last-seen cache.
          *
          * <p>Consecutive triples in a named graph share the same graph IRI.
-         * This cache avoids HashMap lookups and factory calls for repeated graph IRIs.</p>
+         * On a hit the buffer bytes are compared directly against a cached {@code char[]}
+         * — no {@code term} population, no {@code String} allocation, no HashMap lookup.</p>
          */
         private IRI graphLabelIri() throws IOException {
-            String text = parseIriText();
-            if (text.equals(lastGraphText)) {
+            if (lastGraphLen > 0 && tryMatchIriInBuffer(lastGraphChars, lastGraphLen)) {
                 return lastGraphIRI;
             }
+            parseIriTextIntoTerm();
+            if (termEquals(term, lastGraphText)) {
+                return lastGraphIRI;
+            }
+            String text = term.toString();
             IRI cached = iris.get(text);
             if (cached != null) {
-                lastGraphText = text;
-                lastGraphIRI = cached;
+                updateGraphCache(text, cached);
                 return cached;
             }
             validateIri(text);
-            IRI result = factory.createIRI(text);
+            IRI result = factory.createTrustedIRI(text);
             if (iris.size() == IRI_CACHE_LIMIT) {
                 iris.clear();
             }
             iris.put(text, result);
-            lastGraphText = text;
-            lastGraphIRI = result;
+            updateGraphCache(text, result);
             return result;
+        }
+
+        private void updateGraphCache(String text, IRI iri) {
+            lastGraphText = text;
+            lastGraphIRI = iri;
+            lastGraphLen = text.length();
+            if (lastGraphChars.length < lastGraphLen) {
+                lastGraphChars = new char[lastGraphLen];
+            }
+            text.getChars(0, lastGraphLen, lastGraphChars, 0);
+        }
+
+        /**
+         * Tries to match {@code <chars[0..len)>} against the current buffer position.
+         * Expects the next char in the buffer to be {@code '<'}.
+         * On success: advances {@code offset}/{@code column} past the closing {@code >} and returns {@code true}.
+         * On failure: leaves {@code offset}/{@code column} unchanged and returns {@code false}.
+         *
+         * <p>Only handles the common fast path: the entire IRI fits in the current buffer.
+         * Since {@code chars} was stored from a previously validated, escape-free IRI,
+         * an exact match guarantees the buffer slice also contains no escapes or surrogates —
+         * no per-character validation is needed on the fast path.</p>
+         */
+        private boolean tryMatchIriInBuffer(char[] chars, int len) {
+            // Need: '<' + len chars + '>' — all in current buffer slice
+            if (offset >= limit || buffer[offset] != '<') return false;
+            int start = offset + 1;
+            if (start + len >= limit) return false; // not enough room (need len chars + '>')
+            for (int i = 0; i < len; i++) {
+                if (buffer[start + i] != chars[i]) return false;
+            }
+            if (buffer[start + len] != '>') return false;
+            int consumed = len + 2; // '<' + len + '>'
+            column += consumed;
+            offset += consumed;
+            return true;
         }
 
         private void finishStatement() throws IOException {
@@ -220,11 +295,53 @@ public final class NQuadsParser extends AbstractRDFParser {
             return peek() == '"' ? literal() : resource();
         }
 
+        /**
+         * Parses a predicate IRI with its own single-entry cache.
+         *
+         * <p>The predicate position is separated from the shared {@code lastIriText} cache
+         * because parsing the subject IRI before the predicate always resets that cache.
+         * A dedicated cache guarantees a hit for every triple with a repeated predicate.</p>
+         */
+        private IRI predicateIri() throws IOException {
+            if (lastPredicateLen > 0 && tryMatchIriInBuffer(lastPredicateChars, lastPredicateLen)) {
+                return lastPredicateIRI;
+            }
+            parseIriTextIntoTerm();
+            if (termEquals(term, lastPredicateText)) {
+                return lastPredicateIRI;
+            }
+            String text = term.toString();
+            IRI cached = iris.get(text);
+            if (cached != null) {
+                updatePredicateCache(text, cached);
+                return cached;
+            }
+            validateIri(text);
+            IRI result = factory.createTrustedIRI(text);
+            if (iris.size() == IRI_CACHE_LIMIT) {
+                iris.clear();
+            }
+            iris.put(text, result);
+            updatePredicateCache(text, result);
+            return result;
+        }
+
+        private void updatePredicateCache(String text, IRI iri) {
+            lastPredicateText = text;
+            lastPredicateIRI = iri;
+            lastPredicateLen = text.length();
+            if (lastPredicateChars.length < lastPredicateLen) {
+                lastPredicateChars = new char[lastPredicateLen];
+            }
+            text.getChars(0, lastPredicateLen, lastPredicateChars, 0);
+        }
+
         private IRI iri() throws IOException {
-            String text = parseIriText();
-            if (text.equals(lastIriText)) {
+            parseIriTextIntoTerm();
+            if (termEquals(term, lastIriText)) {
                 return lastIRI;
             }
+            String text = term.toString();
             IRI cached = iris.get(text);
             if (cached != null) {
                 lastIriText = text;
@@ -232,7 +349,7 @@ public final class NQuadsParser extends AbstractRDFParser {
                 return cached;
             }
             validateIri(text);
-            IRI result = factory.createIRI(text);
+            IRI result = factory.createTrustedIRI(text);
             if (iris.size() == IRI_CACHE_LIMIT) {
                 iris.clear();
             }
@@ -243,13 +360,16 @@ public final class NQuadsParser extends AbstractRDFParser {
         }
 
         /**
-         * Parses {@code <…>} and returns the raw IRI string (without angle brackets).
+         * Parses {@code <…>} and leaves the raw IRI text (without angle brackets) in {@link #term}.
          *
          * <p>Uses a bulk-copy fast path that reads directly from the internal buffer
          * without a method call per character.  Unicode escape sequences and surrogate
          * pairs fall through to the slow path.</p>
+         *
+         * <p>Callers that need a {@code String} call {@code term.toString()} only after
+         * confirming a cache miss, avoiding allocation for hits.</p>
          */
-        private String parseIriText() throws IOException {
+        private void parseIriTextIntoTerm() throws IOException {
             expect('<');
             term.setLength(0);
             while (true) {
@@ -257,17 +377,11 @@ public final class NQuadsParser extends AbstractRDFParser {
                 while (offset < limit) {
                     char c = buffer[offset];
                     if (c == '>') {
-                        if (term.isEmpty()) {
-                            int length = offset - runStart;
-                            column += length + 1;
-                            offset++;
-                            return new String(buffer, runStart, length);
-                        }
                         term.append(buffer, runStart, offset - runStart);
                         column += (offset - runStart);
                         offset++;
                         column++;
-                        return term.toString();
+                        return;
                     }
                     if (c == '\\') {
                         term.append(buffer, runStart, offset - runStart);
@@ -329,6 +443,17 @@ public final class NQuadsParser extends AbstractRDFParser {
                     throw error("Unterminated IRI");
                 }
             }
+        }
+
+        /** Returns true iff the current content of {@code sb} equals {@code s} without allocating a String. */
+        private static boolean termEquals(StringBuilder sb, String s) {
+            if (s == null) return false;
+            int len = sb.length();
+            if (len != s.length()) return false;
+            for (int i = 0; i < len; i++) {
+                if (sb.charAt(i) != s.charAt(i)) return false;
+            }
+            return true;
         }
 
         private static boolean forbiddenIriCharacter(int c) {
@@ -687,7 +812,7 @@ public final class NQuadsParser extends AbstractRDFParser {
         }
 
         private ParsingException error(String message) {
-            return new ParsingException(location(message));
+            return lenient ? lenientSkip : new ParsingException(location(message));
         }
 
         private String location(String message) {
