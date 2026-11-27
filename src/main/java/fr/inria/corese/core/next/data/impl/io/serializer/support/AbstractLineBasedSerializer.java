@@ -3,30 +3,24 @@ package fr.inria.corese.core.next.data.impl.io.serializer.support;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.Writer;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
-
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.stream.StreamSupport;
 
-import fr.inria.corese.core.next.data.api.literal.XSDDatatype;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractSerializerOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import fr.inria.corese.core.next.data.api.term.IRI;
 import fr.inria.corese.core.next.data.api.term.Literal;
-import fr.inria.corese.core.next.data.api.model.Model;
 import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.api.model.Statement;
 import fr.inria.corese.core.next.data.api.term.Value;
 import fr.inria.corese.core.next.data.api.io.serializer.RDFSerializer;
 import fr.inria.corese.core.next.data.api.literal.RDFDatatype;
 import fr.inria.corese.core.next.data.api.exception.SerializationException;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractNFamilyOptions;
 
 /**
@@ -41,28 +35,13 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
      */
     private static final Logger logger = LoggerFactory.getLogger(AbstractLineBasedSerializer.class);
 
-    protected final Model model;
     protected final Iterable<Statement> statements;
-    protected AbstractSerializerOptions config;
+    protected final AbstractSerializerOptions config;
 
     /** Maps original blank node IDs to stable sequential IDs when stableBlankNodeIds is enabled. */
     private Map<String, String> blankNodeIdMap = null;
 
-    /**
-     * Constructs a new line-based serializer.
-     *
-     * @param model  the {@link Model} to be serialized. Must not be null.
-     * @param config the {@link AbstractSerializerOptions} to use for serialization. Must not be null.
-     * @throws NullPointerException if the provided model or config is null.
-     */
-    protected AbstractLineBasedSerializer(Model model, AbstractSerializerOptions config) {
-        this.model = Objects.requireNonNull(model, "Model cannot be null");
-        this.statements = model;
-        this.config = Objects.requireNonNull(config, "Configuration cannot be null");
-    }
-
     protected AbstractLineBasedSerializer(Iterable<Statement> statements, AbstractSerializerOptions config) {
-        this.model = null;
         this.statements = Objects.requireNonNull(statements, "Statements cannot be null");
         this.config = Objects.requireNonNull(config, "Configuration cannot be null");
     }
@@ -79,8 +58,6 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
         Objects.requireNonNull(writer, "writer");
         BufferedWriter bufferedWriter = new BufferedWriter(writer);
         try {
-            Set<Resource> processedNodes = preprocessModel();
-
             Iterable<Statement> statementsToWrite = statements;
             if (config instanceof AbstractNFamilyOptions nOpts && nOpts.sortStatements()) {
                 statementsToWrite = StreamSupport.stream(statements.spliterator(), false)
@@ -88,14 +65,10 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
                         .toList();
             }
 
-            if (config.stableBlankNodeIds()) {
-                buildBlankNodeIdMap(statementsToWrite);
-            }
+            blankNodeIdMap = config.stableBlankNodeIds() ? new HashMap<>() : null;
 
             for (Statement stmt : statementsToWrite) {
-                if (shouldProcess(stmt, processedNodes)) {
-                    writeStatement(bufferedWriter, stmt);
-                }
+                writeStatement(bufferedWriter, stmt);
             }
             bufferedWriter.flush();
         } catch (IOException e) {
@@ -105,49 +78,19 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
         }
     }
 
-    private static Comparator<Statement> buildSortComparator(AbstractNFamilyOptions opts) {
-        Comparator<Statement> cmp = null;
-        if (opts.sortSubjects()) {
-            cmp = Comparator.comparing((Statement s) -> canonicalTermKey(s.getSubject()));
+    private static Comparator<Statement> buildSortComparator(AbstractNFamilyOptions options) {
+        Comparator<Statement> order = (left, right) -> 0;
+        if (options.sortSubjects()) {
+            order = order.thenComparing(Statement::getSubject, RdfTermOrder.TERMS);
         }
-        if (opts.sortPredicates()) {
-            cmp = cmp == null
-                    ? Comparator.comparing((Statement s) -> canonicalTermKey(s.getPredicate()))
-                    : cmp.thenComparing((Statement s) -> canonicalTermKey(s.getPredicate()));
+        if (options.sortPredicates()) {
+            order = order.thenComparing(Statement::getPredicate, RdfTermOrder.TERMS);
         }
-        if (opts.sortObjects()) {
-            cmp = cmp == null
-                    ? Comparator.comparing((Statement s) -> canonicalTermKey(s.getObject()))
-                    : cmp.thenComparing((Statement s) -> canonicalTermKey(s.getObject()));
+        if (options.sortObjects()) {
+            order = order.thenComparing(RdfTermOrder.OBJECTS);
         }
-        if (opts.includeContext()) {
-            cmp = cmp == null
-                    ? Comparator.comparing((Statement s) -> s.getContext() != null ? canonicalTermKey(s.getContext()) : "")
-                    : cmp.thenComparing((Statement s) -> s.getContext() != null ? canonicalTermKey(s.getContext()) : "");
-        }
-        return Objects.requireNonNull(cmp);
-    }
-
-    /**
-     * Returns the canonical N-Triples representation of a term, used as sort key.
-     * Unlike {@code stringValue()}, this key includes the datatype and language tag
-     * of literals, ensuring that terms with the same lexical form but different
-     * types or languages are always ordered consistently.
-     */
-    static String canonicalTermKey(Value v) {
-        if (v.isIRI()) {
-            return "<" + v.stringValue() + ">";
-        }
-        if (v.isBNode()) {
-            return "_:" + v.stringValue();
-        }
-        Literal lit = (Literal) v;
-        String base = "\"" + lit.stringValue() + "\"";
-        if (lit.getLanguage().isPresent()) {
-            return base + "@" + lit.getLanguage().get();
-        }
-        IRI dt = lit.getDatatype();
-        return dt != null ? base + "^^<" + dt.stringValue() + ">" : base;
+        return options.includeContext()
+                ? order.thenComparing(Statement::getContext, RdfTermOrder.TERMS) : order;
     }
 
     /**
@@ -159,14 +102,6 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
      * @throws IOException if an I/O error occurs
      */
     protected abstract void writeContext(Writer writer, Statement stmt) throws IOException;
-
-    private Set<Resource> preprocessModel() {
-        return Collections.emptySet();
-    }
-
-    private boolean shouldProcess(Statement stmt, Set<Resource> processedNodes) {
-        return !processedNodes.contains(stmt.getSubject());
-    }
 
     /**
      * Writes a single {@link Statement} to the writer.
@@ -243,9 +178,7 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
         });
 
         IRI datatype = literal.getDatatype();
-        if (!literal.getLanguage().isPresent() && datatype != null &&
-                (config.getLiteralDatatypePolicy() == LiteralDatatypePolicy.ALWAYS_TYPED ||
-                        (config.getLiteralDatatypePolicy() == LiteralDatatypePolicy.MINIMAL && !datatype.equals(XSDDatatype.STRING.getIRI())))) {
+        if (config.getLiteralDatatypePolicy().writesDatatype(literal)) {
             writer.write(SerializationConstants.DATATYPE_SEPARATOR);
             writeIRI(writer, datatype);
         }
@@ -273,7 +206,7 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
      * Writes a blank node to the writer.
      * When stableBlankNodeIds is enabled the original ID is replaced by a
      * sequential identifier (b0, b1, …) assigned in first-appearance order
-     * through the sorted output, ensuring deterministic output for CANONICAL mode.
+     * during this write operation. This does not canonicalize a graph.
      *
      * @param writer    the {@link Writer} to which the blank node will be written.
      * @param blankNode the {@link Resource} representing the blank node.
@@ -282,26 +215,9 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
     protected void writeBlankNode(Writer writer, Resource blankNode) throws IOException {
         writer.write(SerializationConstants.BLANK_NODE_PREFIX);
         String id = blankNode.stringValue();
-        writer.write(blankNodeIdMap != null ? blankNodeIdMap.getOrDefault(id, id) : id);
-    }
-
-    private void buildBlankNodeIdMap(Iterable<Statement> statementsToWrite) {
-        blankNodeIdMap = new LinkedHashMap<>();
-        int[] counter = {0};
-        for (Statement stmt : statementsToWrite) {
-            registerBNodeId(stmt.getSubject(), counter);
-            registerBNodeId(stmt.getObject(), counter);
-            Resource ctx = stmt.getContext();
-            if (ctx != null) {
-                registerBNodeId(ctx, counter);
-            }
-        }
-    }
-
-    private void registerBNodeId(Value v, int[] counter) {
-        if (v != null && v.isBNode()) {
-            blankNodeIdMap.computeIfAbsent(v.stringValue(), k -> "b" + counter[0]++);
-        }
+        writer.write(blankNodeIdMap != null
+                ? blankNodeIdMap.computeIfAbsent(id, key -> "b" + blankNodeIdMap.size())
+                : id);
     }
 
     /**
@@ -323,7 +239,7 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
             throw new SerializationException("Invalid IRI (contains illegal characters inside '<>'): " + iri, this.getFormatName());
         }
 
-        return config.escapeUnicode() ? escapeUnicodeString(iri) : iri;
+        return RdfEscapes.iri(iri, config.escapeUnicode());
     }
 
     /**
@@ -335,78 +251,7 @@ public abstract class AbstractLineBasedSerializer implements RDFSerializer {
      * @return The escaped string suitable for literal.
      */
     protected String escapeLiteral(String value) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '\n':
-                    sb.append(SerializationConstants.BACK_SLASH).append('n');
-                    break;
-                case '\r':
-                    sb.append(SerializationConstants.BACK_SLASH).append('r');
-                    break;
-                case '\t':
-                    sb.append(SerializationConstants.BACK_SLASH).append('t');
-                    break;
-                case '\b': // backspace
-                    sb.append(SerializationConstants.BACK_SLASH).append('b');
-                    break;
-                case '\f': // form feed
-                    sb.append(SerializationConstants.BACK_SLASH).append('f');
-                    break;
-                case '"':
-                    sb.append(SerializationConstants.BACK_SLASH).append(SerializationConstants.QUOTE);
-                    break;
-                case '\\':
-                    sb.append(SerializationConstants.BACK_SLASH).append(SerializationConstants.BACK_SLASH);
-                    break;
-                default:
-                    if (config.escapeUnicode()) {
-                        if (c <= 0x1F || c == 0x7F) {
-                            sb.append(String.format("\\u%04X", (int) c));
-                        } else {
-                            sb.append(c);
-                        }
-                    } else {
-                        sb.append(c);
-                    }
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Escapes non-ASCII and control characters into Unicode escape sequences.
-     * This is a helper for `escapeIRI` and potentially `escapeLiteral`
-     * if `escapeUnicode` is true in config.
-     *
-     * @param value The string to escape.
-     * @return The string with Unicode characters escaped.
-     */
-    protected String escapeUnicodeString(String value) {
-        StringBuilder sb = new StringBuilder();
-        int len = value.length();
-        int i = 0;
-        while (i < len) {
-            char c = value.charAt(i);
-            if (c <= 0x1F || c == 0x7F || c >= 0x80) { // Basic Multilingual Plane characters and control characters
-                sb.append(String.format("\\u%04X", (int) c));
-                i++;
-            } else if (Character.isHighSurrogate(c)) { // Supplementary characters
-                int codePoint = value.codePointAt(i);
-                if (Character.isValidCodePoint(codePoint)) {
-                    sb.append(String.format("\\U%08X", codePoint));
-                    i += Character.charCount(codePoint);
-                } else {
-                    sb.append(c);
-                    i++;
-                }
-            } else {
-                sb.append(c);
-                i++;
-            }
-        }
-        return sb.toString();
+        return RdfEscapes.literal(value, config.escapeUnicode());
     }
 
     /**

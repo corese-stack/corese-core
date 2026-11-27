@@ -17,11 +17,10 @@ import fr.inria.corese.core.next.data.api.io.serializer.option.UsesPrefixOptions
 import fr.inria.corese.core.next.data.impl.namespace.PrefixHandler;
 import fr.inria.corese.core.next.data.spi.term.IRIUtils;
 import fr.inria.corese.core.next.data.api.vocabulary.RDF;
-import fr.inria.corese.core.next.data.api.vocabulary.XSD;
 import fr.inria.corese.core.next.data.api.exception.SerializationException;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
 import fr.inria.corese.core.next.data.api.io.serializer.option.PrefixOrdering;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.SerializationConstants;
+import fr.inria.corese.core.next.data.impl.io.serializer.support.RdfTermOrder;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -97,10 +96,12 @@ public class RDFXMLSerializer implements RDFSerializer {
      */
     public RDFXMLSerializer(Model model, IOOptions config) {
         this.model = Objects.requireNonNull(model, "Model cannot be null");
-        this.config = Objects.requireNonNull(config, "Configuration cannot be null");
+        Objects.requireNonNull(config, "Configuration cannot be null");
+        this.config = config instanceof RDFXMLSerializerOptions
+                ? config : new RDFXMLSerializerOptions.Builder(config).build();
 
         this.prefixHandler = new PrefixHandler(false);
-        if (config instanceof UsesPrefixOptions options && options.usePrefixes()) {
+        if (this.config instanceof UsesPrefixOptions options && options.usePrefixes()) {
             this.prefixHandler.copyFrom(options.getPrefixMapping());
             new ArrayList<>(this.prefixHandler.getPrefixes()).stream()
                     .filter(p -> !isAllowedXmlPrefix(p))
@@ -159,7 +160,12 @@ public class RDFXMLSerializer implements RDFSerializer {
         Objects.requireNonNull(writer, "writer");
         Writer bufferedWriter = new BufferedWriter(writer);
         try {
-            this.cachedStatements = model.stream().toList();
+            try (var statements = model.stream()) {
+                this.cachedStatements = statements.toList();
+            }
+            blankNodeIds.clear();
+            usedBlankNodeIds.clear();
+            blankNodeCounter = 0;
             propertyNames.clear();
             cachedStatements.stream().map(statement -> statement.getPredicate().stringValue())
                     .distinct().sorted().forEach(iri -> propertyNames.put(iri, resolvePropertyName(iri)));
@@ -224,12 +230,12 @@ public class RDFXMLSerializer implements RDFSerializer {
         List<Resource> sortedSubjects = new ArrayList<>(statementsBySubject.keySet());
         if (this.config instanceof PrettyPrintOptions prettyPrintOptions
                 && prettyPrintOptions.sortSubjects()) {
-            Collections.sort(sortedSubjects, Comparator.comparing(Value::stringValue));
+            sortedSubjects.sort(RdfTermOrder.TERMS);
         }
 
         String zeroIndent = "";
         for (Resource subject : sortedSubjects) {
-            if(this.config instanceof PrettyPrintOptions prettyPrintOptions) {
+            if(this.config instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.prettyPrint()) {
                 writeDescriptionElement(writer, subject, statementsBySubject.get(subject), prettyPrintOptions.getIndent());
             } else {
                 writeDescriptionElement(writer, subject, statementsBySubject.get(subject), zeroIndent);
@@ -314,7 +320,7 @@ public class RDFXMLSerializer implements RDFSerializer {
                 && RESERVED_RDF_PROPERTIES.contains(iri.substring(RDF.getVocabularyNamespace().length()))) {
             throw new IllegalArgumentException("Reserved RDF/XML syntax cannot be used as a property: " + iri);
         }
-        if (config instanceof UsesPrefixOptions options && options.usePrefixes()) {
+        if (this.config instanceof UsesPrefixOptions options && options.usePrefixes()) {
             String namespace = prefixHandler.getNamespaces().stream()
                     .filter(iri::startsWith)
                     .filter(ns -> isXmlName(iri.substring(ns.length())))
@@ -370,7 +376,7 @@ public class RDFXMLSerializer implements RDFSerializer {
      */
     private void writeDescriptionElement(Writer writer, Resource subject, List<Statement> statements, String currentIndent) throws IOException {
         String nextIndent = currentIndent;
-        if(this.config instanceof PrettyPrintOptions prettyPrintOptions) {
+        if(this.config instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.prettyPrint()) {
             nextIndent = currentIndent + prettyPrintOptions.getIndent();
         }
 
@@ -393,7 +399,11 @@ public class RDFXMLSerializer implements RDFSerializer {
         }
 
         for (IRI predicate : sortedPredicates) {
-            for (Statement stmt : statementsByPredicate.get(predicate)) {
+            List<Statement> objects = statementsByPredicate.get(predicate);
+            if (config instanceof PrettyPrintOptions options && options.sortObjects()) {
+                objects.sort(RdfTermOrder.OBJECTS);
+            }
+            for (Statement stmt : objects) {
                 writePropertyElement(writer, stmt.getPredicate(), stmt.getObject(), nextIndent);
             }
         }
@@ -489,19 +499,8 @@ public class RDFXMLSerializer implements RDFSerializer {
      * @return {@code true} if the datatype should be written, {@code false} otherwise.
      */
     private boolean shouldWriteDatatype(Literal literal) {
-        if (literal.getLanguage().isPresent()) {
-            return false;
-        }
-
-        IRI datatype = literal.getDatatype();
-        if (datatype == null) {
-            return false;
-        }
-
-        return config instanceof DatatypePolicyOptions datatypePolicyOptions
-                && (datatypePolicyOptions.getLiteralDatatypePolicy() == LiteralDatatypePolicy.ALWAYS_TYPED
-                    || (!datatype.equals(XSD.xsdString.getIRI())
-                        && datatypePolicyOptions.getLiteralDatatypePolicy() == LiteralDatatypePolicy.MINIMAL));
+        return config instanceof DatatypePolicyOptions policy
+                && policy.getLiteralDatatypePolicy().writesDatatype(literal);
     }
 
     /**

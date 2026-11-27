@@ -5,12 +5,6 @@ import java.util.Objects;
 
 import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
 import fr.inria.corese.core.next.data.api.io.option.IOOptions;
-import fr.inria.corese.core.next.data.api.io.option.BaseIRIOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeIdGenerationOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.DatatypePolicyOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LineEndingOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.PrettyPrintOptions;
-import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractNFamilyOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,11 +33,11 @@ public class NTriplesSerializer extends AbstractLineBasedSerializer {
      * @throws NullPointerException if the provided model is null.
      */
     public NTriplesSerializer(Model model) {
-        super(model, NTriplesSerializerOptions.defaultConfig());
+        this(model, NTriplesSerializerOptions.defaultConfig());
     }
 
     public NTriplesSerializer(Iterable<Statement> statements) {
-        super(statements, NTriplesSerializerOptions.defaultConfig());
+        this(statements, NTriplesSerializerOptions.defaultConfig());
     }
 
     /**
@@ -55,41 +49,19 @@ public class NTriplesSerializer extends AbstractLineBasedSerializer {
      * @throws NullPointerException if the provided model or config is null.
      */
     public NTriplesSerializer(Model model, IOOptions config) {
-        this(model);
-        applyOptions(config);
+        super(model, optionsFor(config));
     }
 
     public NTriplesSerializer(Iterable<Statement> statements, IOOptions config) {
-        this(statements);
-        applyOptions(config);
+        super(statements, optionsFor(config));
     }
 
-    private void applyOptions(IOOptions config) {
-        Objects.requireNonNull(config, "NTriplesConfig cannot be null");
-        if (config instanceof AbstractNFamilyOptions nFamilyOptions) {
-            this.config = nFamilyOptions;
-        } else {
-            NTriplesSerializerOptions.Builder optionBuilder = new NTriplesSerializerOptions.Builder();
-            if (config instanceof BaseIRIOptions baseIRIOptions) {
-                optionBuilder.baseIRI(baseIRIOptions.getBaseIRI());
-            }
-            if (config instanceof LineEndingOptions lineEndingOptions) {
-                optionBuilder.lineEnding(lineEndingOptions.getLineEnding());
-            }
-            if (config instanceof BlankNodeIdGenerationOptions blankNodeIdGenerationOptions) {
-                optionBuilder.stableBlankNodeIds(blankNodeIdGenerationOptions.stableBlankNodeIds());
-            }
-            if (config instanceof DatatypePolicyOptions datatypePolicyOptions) {
-                optionBuilder.literalDatatypePolicy(datatypePolicyOptions.getLiteralDatatypePolicy());
-            }
-            if (config instanceof PrettyPrintOptions pp) {
-                optionBuilder.sortSubjects(pp.sortSubjects())
-                             .sortPredicates(pp.sortPredicates())
-                             .sortObjects(pp.sortObjects());
-            }
-            this.config = optionBuilder.build();
-        }
+    private static NTriplesSerializerOptions optionsFor(IOOptions options) {
+        Objects.requireNonNull(options, "options");
+        return options instanceof NTriplesSerializerOptions formatOptions
+                ? formatOptions : new NTriplesSerializerOptions.Builder(options).build();
     }
+
     /**
      * Retrieves the RDF format supported by this serializer, which is N-TRIPLES.
      *

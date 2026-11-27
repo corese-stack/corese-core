@@ -2,49 +2,24 @@ package fr.inria.corese.core.next.data.impl.io.serializer.trig;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.util.Objects;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
-import java.util.HashMap;
 
-import fr.inria.corese.core.next.data.api.term.IRI;
 import fr.inria.corese.core.next.data.api.model.Model;
 import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.api.model.Statement;
 import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
 import fr.inria.corese.core.next.data.api.io.option.IOOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LineEndingOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.PrettyPrintOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.AbstractGraphSerializer;
-import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractSerializerOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractTFamilyOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.SerializationConstants;
+import fr.inria.corese.core.next.data.impl.io.serializer.support.RdfTermOrder;
 
-/**
- * Serializes a {@link Model} to TriG format with comprehensive syntax support.
- * This class provides a method to write the declarations of a model to a {@link Writer}
- * in accordance with the TriG specification, taking into account configuration options.
- *
- * <p>This implementation handles:</p>
- * <ul>
- * <li>Declaration and usage of prefixes for IRIs, including auto-declaration and sorting.</li>
- * <li>The 'a' shortcut for 'rdf:type'.</li>
- * <li>Escaping of special characters in literals (single-line and multi-lines) and IRIs.</li>
- * <li>Basic pretty-printing (indentation, end-of-line dots).</li>
- * <li>Management of literal datatype policies (minimal or always typed).</li>
- * <li>Serialization of compact triples (semicolons, commas) to group subjects and predicates.</li>
- * <li>Serialization of nested blank nodes using the '[]' syntax.</li>
- * <li>Serialization of RDF collections (lists) using the '()' syntax.</li>
- * <li>Detection and prevention of infinite loops during serialization of nested blank nodes and lists.</li>
- * <li>Sorting of subjects and predicates if configured.</li>
- * <li><b>Serialization of named graphs using the `{}` syntax for TriG.</b></li>
- * </ul>
- * <p>Advanced features such as strict adherence to maximum line length
- * and generation of stable blank node identifiers are not fully implemented in this version.</p>
- */
+/** Serializes RDF datasets as TriG, retaining graph labels when includeContext is enabled. */
 public class TriGSerializer extends AbstractGraphSerializer {
 
     /**
@@ -67,8 +42,8 @@ public class TriGSerializer extends AbstractGraphSerializer {
      * @throws NullPointerException if the provided model or configuration is null.
      */
     public TriGSerializer(Model model, IOOptions config) {
-        super(model, config);
-        Objects.requireNonNull(config, "config cannot be null");
+        super(model, config instanceof TriGSerializerOptions
+                ? config : new TriGSerializerOptions.Builder(Objects.requireNonNull(config, "config")).build());
     }
 
     /**
@@ -80,12 +55,10 @@ public class TriGSerializer extends AbstractGraphSerializer {
      */
     @Override
     protected void doWriteStatements(Writer writer) throws IOException {
-        if (this.option instanceof AbstractTFamilyOptions trigConfig && trigConfig.includeContext()) {
+        if (option instanceof AbstractTFamilyOptions config && config.includeContext()) {
             writeStatementsWithContext(writer);
-        } else if (this.option instanceof AbstractTFamilyOptions trigConfig && trigConfig.useCompactTriples() && trigConfig.groupBySubject()) {
-            writeOptimizedStatements(writer);
         } else {
-            writeSimpleStatements(writer);
+            writeModelStatements(writer);
         }
     }
 
@@ -97,206 +70,29 @@ public class TriGSerializer extends AbstractGraphSerializer {
      * @param writer the {@link Writer} to which the statements will be written.
      * @throws IOException if an I/O error occurs.
      */
-    @SuppressWarnings("java:S3776")
     private void writeStatementsWithContext(Writer writer) throws IOException {
-        Map<Resource, List<Statement>> byContext = new HashMap<>();
-        model.stream()
-                .filter(stmt -> !isConsumed(stmt.getSubject()))
-                .forEach(stmt -> byContext.computeIfAbsent(stmt.getContext(), k -> new ArrayList<>()).add(stmt));
+        Map<Resource, List<Statement>> byContext = sortStatements()
+                ? new TreeMap<>(RdfTermOrder.TERMS) : new LinkedHashMap<>();
+        try (var statements = model.stream()) {
+            statements.filter(stmt -> !isConsumed(stmt.getSubject()))
+                    .forEach(stmt -> byContext.computeIfAbsent(stmt.getContext(), key -> new ArrayList<>()).add(stmt));
+        }
 
-
-        for (Map.Entry<Resource, List<Statement>> contextEntry : byContext.entrySet()) {
-            Resource context = contextEntry.getKey();
-            List<Statement> statementsInContext = contextEntry.getValue();
-
-            String initialIndent = "";
-            String graphIndent = this.option instanceof PrettyPrintOptions prettyConfig && prettyConfig.prettyPrint() ? prettyConfig.getIndent() : "";
-
+        String lineEnding = lineEnding();
+        for (var entry : byContext.entrySet()) {
+            Resource context = entry.getKey();
             if (context != null) {
-                if (context.isIRI()) {
-                    writeIRI(writer, (IRI) context);
-                } else if (context.isBNode()) {
-                    writeValue(writer, context);
-                }
-                writer.write(SerializationConstants.SPACE);
-                writer.write(SerializationConstants.OPEN_BRACE);
-                if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                    writer.write(lineEndingOptions.getLineEnding());
-                }
-                initialIndent = graphIndent;
+                writeValue(writer, context);
+                writer.write(SerializationConstants.SPACE + SerializationConstants.OPEN_BRACE + lineEnding);
             }
-
-            Map<Resource, List<Statement>> bySubject = this.option instanceof PrettyPrintOptions prettyConfig && prettyConfig.sortSubjects()
-                    ? new TreeMap<>(Comparator.nullsFirst(Comparator.comparing(Resource::stringValue)))
-                    : new HashMap<>();
-
-            statementsInContext.forEach(stmt -> bySubject.computeIfAbsent(stmt.getSubject(), k -> new ArrayList<>()).add(stmt));
-
-            for (Map.Entry<Resource, List<Statement>> subjectEntry : bySubject.entrySet()) {
-                writer.write(initialIndent);
-                writeValue(writer, subjectEntry.getKey());
-                writer.write(SerializationConstants.SPACE);
-
-                Map<IRI, List<Statement>> byPredicate = this.option instanceof PrettyPrintOptions prettyConfig && prettyConfig.sortPredicates() ?
-                        new TreeMap<>(Comparator.comparing(IRI::stringValue)) :
-                        new HashMap<>();
-
-                subjectEntry.getValue().forEach(stmt -> byPredicate.computeIfAbsent(stmt.getPredicate(), k -> new ArrayList<>()).add(stmt));
-
-                boolean firstPredicate = true;
-                for (Map.Entry<IRI, List<Statement>> predicateEntry : byPredicate.entrySet()) {
-                    if (!firstPredicate) {
-                        writer.write(SerializationConstants.SEMICOLON);
-                        if (this.option instanceof PrettyPrintOptions prettyConfig && this.option instanceof LineEndingOptions lineEndingOptions && prettyConfig.prettyPrint()) {
-                            writer.write(lineEndingOptions.getLineEnding() + initialIndent + prettyConfig.getIndent());
-                        } else {
-                            writer.write(SerializationConstants.SPACE);
-                        }
-                    }
-                    firstPredicate = false;
-
-                    writePredicate(writer, predicateEntry.getKey());
-                    writer.write(SerializationConstants.SPACE);
-
-                    boolean firstObject = true;
-                    for (Statement stmt : predicateEntry.getValue()) {
-                        if (!firstObject) {
-                            writer.write(SerializationConstants.COMMA);
-                            if (this.option instanceof PrettyPrintOptions prettyConfig
-                                    && this.option instanceof LineEndingOptions lineEndingOptions
-                                    && prettyConfig.prettyPrint()) {
-                                writer.write(lineEndingOptions.getLineEnding() + initialIndent + prettyConfig.getIndent() + prettyConfig.getIndent());
-                            } else {
-                                writer.write(SerializationConstants.SPACE);
-                            }
-                        }
-                        firstObject = false;
-                        writeValue(writer, stmt.getObject());
-                    }
-                }
-                writer.write(SerializationConstants.SPACE + SerializationConstants.POINT);
-                if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                    writer.write(lineEndingOptions.getLineEnding());
-                }
-            }
-
+            writeStatements(writer, entry.getValue(), context == null ? "" : indentation());
             if (context != null) {
-                writer.write(SerializationConstants.CLOSE_BRACE);
-                if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                    writer.write(lineEndingOptions.getLineEnding());
-                }
+                writer.write(SerializationConstants.CLOSE_BRACE + lineEnding);
             }
-            if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                writer.write(lineEndingOptions.getLineEnding());
-            }
+            writer.write(lineEnding);
         }
     }
 
-    /**
-     * Escapes characters in an IRI string for TriG output.
-     * This method primarily focuses on control characters and problematic characters within angle brackets.
-     *
-     * @param iri The IRI to escape.
-     * @return The escaped IRI.
-     */
-    @Override
-    protected String escapeIRIString(String iri) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < iri.length(); i++) {
-            char c = iri.charAt(i);
-            if (c < 0x20 || c == 0x7F || c == SerializationConstants.LT.charAt(0) || c == SerializationConstants.GT.charAt(0) || c == SerializationConstants.QUOTE.charAt(0) || c == '{' || c == '}' || c == '|' || c == '^' || c == '`' || c == SerializationConstants.BACK_SLASH.charAt(0)) {
-                sb.append(String.format("\\u%04X", (int) c));
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Escapes special characters in TriG string literals.
-     * Handles backslashes, double quotes, and common control characters.
-     * Unicode escape sequences are used for unprintable characters if `escapeUnicode` is true.
-     *
-     * @param value The string value of the literal to escape.
-     * @return The escaped string suitable for a TriG literal.
-     */
-    @Override
-    protected String escapeLiteralString(String value) {
-        StringBuilder sb = new StringBuilder();
-        int i = 0;
-        while (i < value.length()) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '\n':
-                    sb.append(SerializationConstants.BACK_SLASH).append("n");
-                    i++;
-                    break;
-                case '\r':
-                    sb.append(SerializationConstants.BACK_SLASH).append("r");
-                    i++;
-                    break;
-                case '\t':
-                    sb.append(SerializationConstants.BACK_SLASH).append("t");
-                    i++;
-                    break;
-                case '\b':
-                    sb.append(SerializationConstants.BACK_SLASH).append("b");
-                    i++;
-                    break;
-                case '\f':
-                    sb.append(SerializationConstants.BACK_SLASH).append("f");
-                    i++;
-                    break;
-                case '"':
-                    sb.append(SerializationConstants.BACK_SLASH).append(SerializationConstants.QUOTE);
-                    i++;
-                    break;
-                case '\\':
-                    sb.append(SerializationConstants.BACK_SLASH).append(SerializationConstants.BACK_SLASH);
-                    i++;
-                    break;
-                default:
-                    if (this.option instanceof AbstractSerializerOptions abstractSerializerOptions
-                            && abstractSerializerOptions.escapeUnicode()
-                            && (c <= 0x1F
-                                || c == 0x7F
-                                || c >= 0x80)) {
-                        sb.append(String.format("\\u%04X", (int) c));
-                        i++;
-                    } else if (Character.isHighSurrogate(c)) {
-                        int codePoint = value.codePointAt(i);
-                        if (Character.isValidCodePoint(codePoint)) {
-                            sb.append(String.format("\\U%08X", codePoint));
-                            i += Character.charCount(codePoint);
-                        } else {
-                            sb.append(c);
-                            i++;
-                        }
-                    } else {
-                        sb.append(c);
-                        i++;
-                    }
-                    break;
-            }
-        }
-        return sb.toString();
-    }
-
-    /**
-     * Escapes special characters in multi-line literals (triple-quotes).
-     * Primarily used to escape occurrences of `"""` within the literal.
-     *
-     * @param value The string value of the literal to escape.
-     * @return The escaped string suitable for a TriG multi-line literal.
-     */
-    @Override
-    protected String escapeMultilineLiteralString(String value) {
-        return value.replace(SerializationConstants.QUOTE + SerializationConstants.QUOTE + SerializationConstants.QUOTE,
-                SerializationConstants.BACK_SLASH + SerializationConstants.QUOTE +
-                        SerializationConstants.BACK_SLASH + SerializationConstants.QUOTE +
-                        SerializationConstants.BACK_SLASH + SerializationConstants.QUOTE);
-    }
     /**
      * Retrieves the RDF format supported by this serializer, which is Trig.
      *

@@ -5,13 +5,7 @@ import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.api.model.Statement;
 import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
 import fr.inria.corese.core.next.data.api.io.option.IOOptions;
-import fr.inria.corese.core.next.data.api.io.option.BaseIRIOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeIdGenerationOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.DatatypePolicyOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LineEndingOptions;
-import fr.inria.corese.core.next.data.api.io.serializer.option.PrettyPrintOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.AbstractLineBasedSerializer;
-import fr.inria.corese.core.next.data.impl.io.serializer.option.AbstractNFamilyOptions;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.SerializationConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,11 +34,11 @@ public class NQuadsSerializer extends AbstractLineBasedSerializer {
      * @throws NullPointerException if the provided model is null.
      */
     public NQuadsSerializer(Model model) {
-        super(model, NQuadsSerializerOptions.defaultConfig());
+        this(model, NQuadsSerializerOptions.defaultConfig());
     }
 
     public NQuadsSerializer(Iterable<Statement> statements) {
-        super(statements, NQuadsSerializerOptions.defaultConfig());
+        this(statements, NQuadsSerializerOptions.defaultConfig());
     }
 
     /**
@@ -56,40 +50,17 @@ public class NQuadsSerializer extends AbstractLineBasedSerializer {
      * @throws NullPointerException if the provided model or config is null.
      */
     public NQuadsSerializer(Model model, IOOptions config) {
-        this(model);
-        applyOptions(config);
+        super(model, optionsFor(config));
     }
 
     public NQuadsSerializer(Iterable<Statement> statements, IOOptions config) {
-        this(statements);
-        applyOptions(config);
+        super(statements, optionsFor(config));
     }
 
-    private void applyOptions(IOOptions config) {
-        Objects.requireNonNull(config, "NQuadsConfig cannot be null");
-        if (config instanceof AbstractNFamilyOptions nFamilyOptions) {
-            this.config = nFamilyOptions;
-        } else {
-            NQuadsSerializerOptions.Builder optionBuilder = new NQuadsSerializerOptions.Builder();
-            if (config instanceof BaseIRIOptions baseIRIOptions) {
-                optionBuilder.baseIRI(baseIRIOptions.getBaseIRI());
-            }
-            if (config instanceof LineEndingOptions lineEndingOptions) {
-                optionBuilder.lineEnding(lineEndingOptions.getLineEnding());
-            }
-            if (config instanceof BlankNodeIdGenerationOptions blankNodeIdGenerationOptions) {
-                optionBuilder.stableBlankNodeIds(blankNodeIdGenerationOptions.stableBlankNodeIds());
-            }
-            if (config instanceof DatatypePolicyOptions datatypePolicyOptions) {
-                optionBuilder.literalDatatypePolicy(datatypePolicyOptions.getLiteralDatatypePolicy());
-            }
-            if (config instanceof PrettyPrintOptions pp) {
-                optionBuilder.sortSubjects(pp.sortSubjects())
-                             .sortPredicates(pp.sortPredicates())
-                             .sortObjects(pp.sortObjects());
-            }
-            this.config = optionBuilder.build();
-        }
+    private static NQuadsSerializerOptions optionsFor(IOOptions options) {
+        Objects.requireNonNull(options, "options");
+        return options instanceof NQuadsSerializerOptions formatOptions
+                ? formatOptions : new NQuadsSerializerOptions.Builder(options).build();
     }
 
     /**
