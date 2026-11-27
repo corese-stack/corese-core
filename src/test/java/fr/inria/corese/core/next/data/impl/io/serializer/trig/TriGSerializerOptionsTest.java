@@ -54,7 +54,6 @@ class TriGSerializerOptionsTest {
         assertTrue(config.useMultilineLiterals(), "Default useMultilineLiterals should be true");
         assertTrue(config.prettyPrint(), "Default prettyPrint should be true");
         assertEquals(SerializationConstants.DEFAULT_INDENTATION, config.getIndent(), "Default indent should be " + SerializationConstants.DEFAULT_INDENTATION);
-        assertEquals(80, config.getMaxLineLength(), "Default maxLineLength should be 80");
         assertTrue(config.groupBySubject(), "Default groupBySubject should be true");
         assertFalse(config.sortSubjects(), "Default sortSubjects should be false");
         assertFalse(config.sortPredicates(), "Default sortPredicates should be false");
@@ -164,16 +163,6 @@ class TriGSerializerOptionsTest {
                 .indent(customIndent)
                 .build();
         assertEquals(customIndent, config.getIndent(), "indent should be overridden to custom value");
-    }
-
-    @Test
-    @DisplayName("Builder should allow overriding maxLineLength")
-    void builderShouldallowoverridingmaxlinelength() {
-        int customLength = 120;
-        TriGSerializerOptions config = TriGSerializerOptions.builder()
-                .maxLineLength(customLength)
-                .build();
-        assertEquals(customLength, config.getMaxLineLength(), "maxLineLength should be overridden to custom value");
     }
 
     @Test

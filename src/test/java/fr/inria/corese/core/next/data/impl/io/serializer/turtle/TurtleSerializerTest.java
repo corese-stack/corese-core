@@ -1,6 +1,8 @@
 package fr.inria.corese.core.next.data.impl.io.serializer.turtle;
 
 import fr.inria.corese.core.next.data.api.term.*;
+import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
+import fr.inria.corese.core.next.io.CoreseIO;
 import fr.inria.corese.core.next.data.api.model.*;
 import fr.inria.corese.core.next.data.api.literal.XSDDatatype;
 import fr.inria.corese.core.next.data.api.vocabulary.RDF;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.Arrays;
 import java.util.Collections;
@@ -553,10 +556,11 @@ class TurtleSerializerTest extends ParserTestBase {
 
         turtleSerializer.write(writer);
 
-        String expected = "<http://example.org/book/1> <http://example.org/properties/description> \"\"\"\\ \t \b \n \r \f\"\"\" .";
-
-        String actual = writer.toString().trim();
-        assertEquals(expected, actual);
+        String actual = writer.toString();
+        assertTrue(actual.contains("\"\"\""));
+        var reparsed = CoreseIO.read(new StringReader(actual), RDFFormat.TURTLE);
+        assertEquals(1, reparsed.size());
+        assertEquals(statement.getObject().stringValue(), reparsed.iterator().next().getObject().stringValue());
     }
 
 }

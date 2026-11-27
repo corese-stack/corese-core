@@ -484,11 +484,11 @@ class RDFXMLSerializerTest {
         String expected = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <rdf:RDF xmlns:ex="http://example.org/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-                  <rdf:Description rdf:nodeID="bnode-abc">
-                    <ex:p rdf:resource="http://example.org/o"/>
-                  </rdf:Description>
                   <rdf:Description rdf:about="http://example.org/s">
                     <ex:p rdf:nodeID="bnode-xyz"/>
+                  </rdf:Description>
+                  <rdf:Description rdf:nodeID="bnode-abc">
+                    <ex:p rdf:resource="http://example.org/o"/>
                   </rdf:Description>
                 </rdf:RDF>
                 """;

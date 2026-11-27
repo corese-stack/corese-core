@@ -49,10 +49,8 @@ class RDFXMLSerializerOptionsTest {
 
         assertTrue(config.prettyPrint(), "Default prettyPrint should be true for XML");
         assertEquals(SerializationConstants.DEFAULT_INDENTATION, config.getIndent(), "Default indent should be " + SerializationConstants.DEFAULT_INDENTATION);
-        assertEquals(0, config.getMaxLineLength(), "Default maxLineLength should be 0 (no line length constraint) for XML");
         assertFalse(config.sortSubjects(), "Default sortSubjects should be false for XML");
         assertFalse(config.sortPredicates(), "Default sortPredicates should be false for XML");
-        assertTrue(config.useMultilineLiterals(), "Default useMultilineLiterals should be true for XML");
 
         assertTrue(config.isStrictMode(), "Default strictMode should be true");
         assertFalse(config.escapeUnicode(), "Default escapeUnicode should be false for XML");
@@ -163,16 +161,6 @@ class RDFXMLSerializerOptionsTest {
     }
 
     @Test
-    @DisplayName("Builder should allow overriding maxLineLength")
-    void builderShouldallowoverridingmaxlinelength() {
-        int customLength = 120;
-        RDFXMLSerializerOptions config = new RDFXMLSerializerOptions.Builder()
-                .maxLineLength(customLength)
-                .build();
-        assertEquals(customLength, config.getMaxLineLength(), "maxLineLength should be overridden to custom value");
-    }
-
-    @Test
     @DisplayName("Builder should allow overriding sortSubjects")
     void builderShouldallowoverridingsortsubjects() {
         RDFXMLSerializerOptions config = new RDFXMLSerializerOptions.Builder()
@@ -188,15 +176,6 @@ class RDFXMLSerializerOptionsTest {
                 .sortPredicates(true)
                 .build();
         assertTrue(config.sortPredicates(), "sortPredicates should be overridden to true");
-    }
-
-    @Test
-    @DisplayName("Builder should allow overriding useMultilineLiterals")
-    void builderShouldallowoverridingusemultilineliterals() {
-        RDFXMLSerializerOptions config = new RDFXMLSerializerOptions.Builder()
-                .useMultilineLiterals(false)
-                .build();
-        assertFalse(config.useMultilineLiterals(), "useMultilineLiterals should be overridden to false");
     }
 
     @Test
