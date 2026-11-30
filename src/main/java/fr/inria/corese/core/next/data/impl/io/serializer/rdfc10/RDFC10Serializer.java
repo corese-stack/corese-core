@@ -25,6 +25,7 @@ import java.util.Objects;
  */
 public class RDFC10Serializer extends AbstractLineBasedSerializer {
 
+    private final Model model;
     private final RDFC10Canonicalizer canonicalizer;
 
     /**
@@ -36,6 +37,7 @@ public class RDFC10Serializer extends AbstractLineBasedSerializer {
      */
     public RDFC10Serializer(Model model, RDFC10SerializerOptions config, RDFC10Canonicalizer canonicalizer) {
         super(model, config);
+        this.model = model;
         this.canonicalizer = Objects.requireNonNull(canonicalizer);
     }
 

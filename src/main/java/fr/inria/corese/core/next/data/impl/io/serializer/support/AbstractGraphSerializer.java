@@ -6,12 +6,9 @@ import fr.inria.corese.core.next.data.api.io.option.IOOptions;
 import fr.inria.corese.core.next.data.api.io.option.BaseIRIOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.*;
 import fr.inria.corese.core.next.data.api.io.serializer.option.*;
-import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
-import fr.inria.corese.core.next.data.api.io.serializer.option.PrefixOrdering;
 import fr.inria.corese.core.next.data.impl.namespace.PrefixHandler;
 import fr.inria.corese.core.next.data.spi.term.IRIUtils;
 import fr.inria.corese.core.next.data.api.vocabulary.RDF;
-import fr.inria.corese.core.next.data.api.vocabulary.XSD;
 import fr.inria.corese.core.next.data.api.exception.SerializationException;
 import fr.inria.corese.core.next.data.impl.io.serializer.option.*;
 import org.slf4j.Logger;
@@ -23,21 +20,10 @@ import java.io.Writer;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
 
-/**
- * Abstract base class for RDF serializers based on TriG and Turtle syntax.
- * This class contains the common logic for serializing RDF models
- * into formats that support prefixes, nested blank nodes,
- * RDF collections, and compact triple serialization.
- * Subclasses must implement format-specific methods
- * (context handling, specific escaping rules).
- *
- * <p>Note: Many features related to compact syntax, pretty-printing, and advanced
- * prefix management are specific to Turtle Trig formats and require the
- * provided {@link AbstractSerializerOptions} to be an instance of
- * {@link AbstractSerializerOptions} at runtime. An {@link IllegalStateException}
- * will be thrown if an incompatible configuration is used for such features.</p>
- */
+/** Shared Turtle and TriG formatting for terms, prefixes and statement groups. */
 public abstract class AbstractGraphSerializer implements RDFSerializer {
 
     /**
@@ -50,8 +36,8 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
     protected PrefixHandler prefixHandler;
     /** Namespaces actually written as {@code @prefix} declarations in the header. */
     protected Set<String> declaredNamespaces = Set.of();
-    protected final Set<Resource> consumedBlankNodes;
-    protected final Set<Resource> currentlyWritingBlankNodes;
+    private BlankNodePlan blankNodes = BlankNodePlan.EMPTY;
+    private final Map<Resource, String> blankNodeIds = new HashMap<>();
 
     /**
      * Constructs a new abstract TriG/Turtle serializer instance.
@@ -68,8 +54,6 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
         if (config instanceof UsesPrefixOptions usesPrefixOptions) {
             initializePrefixHandler(usesPrefixOptions);
         }
-        this.consumedBlankNodes = new HashSet<>();
-        this.currentlyWritingBlankNodes = new HashSet<>();
     }
 
     /**
@@ -105,14 +89,17 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
      * @throws SerializationException if an I/O error occurs during writing or if invalid data is encountered.
      */
     @Override
+    @SuppressWarnings("java:S2093") // Closing the buffer would close the caller-owned writer.
     public void write(Writer writer) throws SerializationException {
         Objects.requireNonNull(writer, "writer");
         Writer bufferedWriter = new BufferedWriter(writer);
         try {
             writeHeader(bufferedWriter);
 
-            Set<Resource> precomputedInlineBlankNodes = precomputeInlineBlankNodesAndLists();
-            consumedBlankNodes.addAll(precomputedInlineBlankNodes);
+            if (option instanceof AbstractTFamilyOptions options) {
+                blankNodes = BlankNodePlan.create(model, options.getBlankNodeStyle() == BlankNodeStyle.ANONYMOUS,
+                        options.useCollections());
+            }
 
             doWriteStatements(bufferedWriter);
 
@@ -121,6 +108,9 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
             throw new SerializationException("Failed to write to stream for format " + getFormatName(), getFormatName(), e);
         } catch (IllegalArgumentException e) {
             throw new SerializationException("Invalid data for format " + getFormatName() + ": " + e.getMessage(), getFormatName(), e);
+        } finally {
+            blankNodes = BlankNodePlan.EMPTY;
+            blankNodeIds.clear();
         }
     }
 
@@ -247,37 +237,62 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
         writePrefixDeclarations(writer, Set.of());
     }
 
-    /**
-     * Serializes the model's statements in a simple manner, one per line, without grouping.
-     * Triples already "consumed" by inline serialization are ignored.
-     *
-     * @param writer the {@link Writer} to which the statements will be written.
-     * @throws IOException if an I/O error occurs.
-     */
-    protected void writeSimpleStatements(Writer writer) throws IOException {
-        for (Statement stmt : model) {
-            if (!isConsumed(stmt.getSubject())) {
-                writeStatement(writer, stmt);
-                if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                    writer.write(lineEndingOptions.getLineEnding());
-                }
+    protected void writeModelStatements(Writer writer) throws IOException {
+        if (groupStatements() || sortStatements()) {
+            try (var statements = model.stream()) {
+                writeStatements(writer, statements::iterator, indentation());
+            }
+        } else {
+            writeStatements(writer, model, indentation());
+        }
+    }
+
+    protected void writeStatements(Writer writer, Iterable<Statement> statements, String indent) throws IOException {
+        if (groupStatements()) {
+            writeGroupedStatements(writer, statements, indent);
+            return;
+        }
+
+        Iterable<Statement> ordered = statements;
+        if (sortStatements()) {
+            ordered = StreamSupport.stream(statements.spliterator(), false)
+                    .sorted(statementOrder())
+                    .toList();
+        }
+        for (Statement statement : ordered) {
+            if (!isConsumed(statement.getSubject())) {
+                writeStatement(writer, statement, indent);
+                writer.write(lineEnding());
             }
         }
     }
 
-    /**
-     * Writes a single {@link Statement} to the writer.
-     * This method is designed to be called by statement writing methods (simple or optimized).
-     *
-     * @param writer the {@link Writer} to which the statement will be written.
-     * @param stmt   the {@link Statement} to write.
-     * @throws IOException if an I/O error occurs.
-     */
-    protected void writeStatement(Writer writer, Statement stmt) throws IOException {
-        String indent = this.option instanceof PrettyPrintOptions prettyOptions
-                && prettyOptions.prettyPrint()
-                    ? prettyOptions.getIndent()
-                    : SerializationConstants.EMPTY_STRING;
+    protected boolean sortStatements() {
+        return option instanceof PrettyPrintOptions pretty
+                && (pretty.sortSubjects() || pretty.sortPredicates() || pretty.sortObjects());
+    }
+
+    private boolean groupStatements() {
+        return option instanceof AbstractTFamilyOptions options
+                && options.useCompactTriples() && options.groupBySubject();
+    }
+
+    private Comparator<Statement> statementOrder() {
+        PrettyPrintOptions pretty = (PrettyPrintOptions) option;
+        Comparator<Statement> order = (left, right) -> 0;
+        if (pretty.sortSubjects()) {
+            order = order.thenComparing(Statement::getSubject, RdfTermOrder.TERMS);
+        }
+        if (pretty.sortPredicates()) {
+            order = order.thenComparing(Statement::getPredicate, RdfTermOrder.TERMS);
+        }
+        if (pretty.sortObjects()) {
+            order = order.thenComparing(RdfTermOrder.OBJECTS);
+        }
+        return order;
+    }
+
+    protected void writeStatement(Writer writer, Statement stmt, String indent) throws IOException {
         writer.write(indent);
 
         // Subject
@@ -322,7 +337,6 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
      * @throws IOException              if an I/O error occurs.
      * @throws IllegalArgumentException if the provided value is null or of an unsupported type.
      */
-    @SuppressWarnings("java:S3776")
     protected void writeValue(Writer writer, Value value) throws IOException {
         validateValue(value);
 
@@ -331,41 +345,7 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
         } else if (value.isLiteral()) {
             writeLiteral(writer, (Literal) value);
         } else if (value.isBNode()) {
-            Resource bNode = (Resource) value;
-
-            if (currentlyWritingBlankNodes.contains(bNode)) {
-                writer.write(SerializationConstants.BLANK_NODE_PREFIX + bNode.stringValue());
-                return;
-            }
-
-            currentlyWritingBlankNodes.add(bNode);
-
-            boolean handled = false;
-
-            boolean isSubject = model.stream().anyMatch(stmt -> stmt.getSubject().equals(bNode));
-
-            if (!isSubject && option instanceof AbstractTFamilyOptions abstractTFOptions) {
-                if (abstractTFOptions.useCollections() && bNode.isBNode()) {
-                    handled = writeRDFList(writer, bNode);
-                }
-
-                if (!handled && abstractTFOptions.getBlankNodeStyle() == BlankNodeStyle.ANONYMOUS && bNode.isBNode()) {
-                    List<Statement> properties = model.stream()
-                            .filter(stmt -> stmt.getSubject().equals(bNode))
-                            .toList();
-
-                    if (!properties.isEmpty()) {
-                        writeInlineBlankNode(writer, properties);
-                        handled = true;
-                    }
-                }
-            }
-
-            if (!handled) {
-                writer.write(SerializationConstants.BLANK_NODE_PREFIX + bNode.stringValue());
-            }
-
-            currentlyWritingBlankNodes.remove(bNode);
+            writeBlankNode(writer, (Resource) value);
         } else {
             throw new SerializationException("Unsupported value type serialization: " + value.getClass().getName(), this.getFormatName());
         }
@@ -454,343 +434,111 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
      * @return {@code true} if the datatype should be written, {@code false} otherwise.
      */
     protected boolean shouldWriteDatatype(Literal literal) {
-        if (literal.getLanguage().isPresent()) {
-            return false;
-        }
-
-        IRI datatype = literal.getDatatype();
-        if (datatype == null) {
-            return false;
-        }
-
-        return this.option instanceof DatatypePolicyOptions datatypePolicyOptions &&
-                (datatypePolicyOptions.getLiteralDatatypePolicy() == LiteralDatatypePolicy.ALWAYS_TYPED
-                        || (!datatype.equals(XSD.xsdString.getIRI()) &&
-                        datatypePolicyOptions.getLiteralDatatypePolicy() == LiteralDatatypePolicy.MINIMAL));
+        return option instanceof DatatypePolicyOptions datatype
+                && datatype.getLiteralDatatypePolicy().writesDatatype(literal);
     }
 
-    /**
-     * Writes an inline blank node using the '[]' syntax.
-     * The blank node's properties are serialized inside the brackets.
-     *
-     * @param writer     the {@link Writer} to which the blank node will be written.
-     * @param properties the list of statements where the blank node is the subject.
-     * @throws IOException if an I/O error occurs.
-     */
-    @SuppressWarnings("java:S3776")
-    protected void writeInlineBlankNode(Writer writer, List<Statement> properties) throws IOException {
-        String currentIndent = this.option instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.prettyPrint() ? prettyPrintOptions.getIndent() : SerializationConstants.EMPTY_STRING;
-        String propIndent = this.option instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.prettyPrint() ? currentIndent + prettyPrintOptions.getIndent() : "";
-
+    private void writeInlineBlankNode(Writer writer, List<Statement> properties) throws IOException {
         writer.write(SerializationConstants.BLANK_NODE_START);
-
-        boolean firstProperty = true;
-        for (Statement stmt : properties) {
-            if (stmt.getPredicate().equals(RDF.first.getIRI()) ||
-                    stmt.getPredicate().equals(RDF.rest.getIRI())) {
-                continue;
-            }
-
-            if (!firstProperty) {
-                writer.write(SerializationConstants.SEMICOLON);
-            }
-            firstProperty = false;
-
-            if (this.option instanceof PrettyPrintOptions prettyPrintOptions
-                    && this.option instanceof LineEndingOptions lineEndingOptions
-                    && prettyPrintOptions.prettyPrint()) {
-                writer.write(lineEndingOptions.getLineEnding() + propIndent);
-            } else {
-                writer.write(SerializationConstants.SPACE);
-            }
-
-            writePredicate(writer, stmt.getPredicate());
-            writer.write(SerializationConstants.SPACE);
-            writeValue(writer, stmt.getObject());
+        if (!properties.isEmpty()) {
+            String indent = indentation();
+            writer.write(separator("", indent.repeat(2)));
+            writePredicateGroups(writer, properties, indent);
+            writer.write(separator("", indent));
         }
-
-        if (this.option instanceof PrettyPrintOptions prettyPrintOptions
-                && this.option instanceof LineEndingOptions lineEndingOptions
-                && prettyPrintOptions.prettyPrint()
-                && !properties.isEmpty() && !firstProperty) {
-            writer.write(lineEndingOptions.getLineEnding() + currentIndent);
-        }
-
         writer.write(SerializationConstants.BLANK_NODE_END);
     }
 
-    /**
-     * Serializes the model's statements by grouping triples by subject, then by predicate,
-     * using compact syntax (semicolons and commas) if configured.
-     * Triples already "consumed" by inline serialization are ignored.
-     *
-     * @param writer the {@link Writer} to which the optimized statements will be written.
-     * @throws IOException if an I/O error occurs.
-     */
-    @SuppressWarnings("java:S3776")
-    protected void writeOptimizedStatements(Writer writer) throws IOException {
-        Map<Resource, List<Statement>> bySubject = this.option instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.sortSubjects() ?
-                new TreeMap<>(Comparator.comparing(Resource::stringValue)) :
-                new HashMap<>();
+    protected String indentation() {
+        return option instanceof PrettyPrintOptions pretty && pretty.prettyPrint() ? pretty.getIndent() : "";
+    }
 
-        model.stream()
-                .filter(stmt -> !isConsumed(stmt.getSubject()))
-                .forEach(stmt -> bySubject.computeIfAbsent(stmt.getSubject(), k -> new ArrayList<>()).add(stmt));
+    private void writeGroupedStatements(Writer writer, Iterable<Statement> statements, String indent) throws IOException {
+        Map<Resource, List<Statement>> bySubject = option instanceof PrettyPrintOptions pretty && pretty.sortSubjects()
+                ? new TreeMap<>(RdfTermOrder.TERMS) : new LinkedHashMap<>();
+        for (Statement statement : statements) {
+            if (!isConsumed(statement.getSubject())) {
+                bySubject.computeIfAbsent(statement.getSubject(), key -> new ArrayList<>()).add(statement);
+            }
+        }
 
-        for (Map.Entry<Resource, List<Statement>> subjectEntry : bySubject.entrySet()) {
-            String indent = this.option instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.prettyPrint() ? prettyPrintOptions.getIndent() : SerializationConstants.EMPTY_STRING;
+        for (var subject : bySubject.entrySet()) {
             writer.write(indent);
-            writeValue(writer, subjectEntry.getKey());
+            writeValue(writer, subject.getKey());
             writer.write(SerializationConstants.SPACE);
-
-            Map<IRI, List<Statement>> byPredicate = this.option instanceof PrettyPrintOptions prettyPrintOptions && prettyPrintOptions.sortPredicates() ?
-                    new TreeMap<>(Comparator.comparing(IRI::stringValue)) :
-                    new HashMap<>();
-
-            subjectEntry.getValue().forEach(stmt -> byPredicate.computeIfAbsent(stmt.getPredicate(), k -> new ArrayList<>()).add(stmt));
-
-            boolean firstPredicate = true;
-            for (Map.Entry<IRI, List<Statement>> predicateEntry : byPredicate.entrySet()) {
-                if (!firstPredicate) {
-                    writer.write(SerializationConstants.SEMICOLON);
-                    if (this.option instanceof PrettyPrintOptions prettyPrintOptions
-                            && this.option instanceof LineEndingOptions lineEndingOptions
-                            && prettyPrintOptions.prettyPrint()) {
-                        writer.write(lineEndingOptions.getLineEnding() + indent + prettyPrintOptions.getIndent());
-                    } else {
-                        writer.write(SerializationConstants.SPACE);
-                    }
-                }
-                firstPredicate = false;
-
-                writePredicate(writer, predicateEntry.getKey());
-                writer.write(SerializationConstants.SPACE);
-
-                boolean firstObject = true;
-                for (Statement stmt : predicateEntry.getValue()) {
-                    if (!firstObject) {
-                        writer.write(SerializationConstants.COMMA);
-                        if (this.option instanceof PrettyPrintOptions prettyPrintOptions
-                                && this.option instanceof LineEndingOptions lineEndingOptions
-                                && prettyPrintOptions.prettyPrint()) {
-                            writer.write(lineEndingOptions.getLineEnding() + indent + prettyPrintOptions.getIndent() + prettyPrintOptions.getIndent());
-                        } else {
-                            writer.write(SerializationConstants.SPACE);
-                        }
-                    }
-                    firstObject = false;
-
-                    writeValue(writer, stmt.getObject());
-                }
-            }
-
-            writer.write(SerializationConstants.SPACE + SerializationConstants.POINT);
-            if(this.option instanceof LineEndingOptions lineEndingOptions) {
-                writer.write(lineEndingOptions.getLineEnding());
-            }
+            writePredicateGroups(writer, subject.getValue(), indent);
+            writer.write(" ." + lineEnding());
         }
     }
 
-    /**
-     * Attempts to serialize an RDF list if the given blank node is its head.
-     * Marks all blank nodes in the list as consumed.
-     *
-     * @param writer   the {@link Writer} to which the list will be written.
-     * @param listHead the blank node that might be the head of an RDF list.
-     * @return {@code true} if an RDF list was serialized, {@code false} otherwise.
-     * @throws IOException if an I/O error occurs.
-     */
-    @SuppressWarnings("java:S3776")
-    protected boolean writeRDFList(Writer writer, Resource listHead) throws IOException {
+    private void writePredicateGroups(Writer writer, List<Statement> statements, String indent) throws IOException {
+        Map<IRI, List<Statement>> byPredicate = option instanceof PrettyPrintOptions pretty && pretty.sortPredicates()
+                ? new TreeMap<>(RdfTermOrder.TERMS) : new LinkedHashMap<>();
+        statements.forEach(stmt -> byPredicate.computeIfAbsent(stmt.getPredicate(), key -> new ArrayList<>()).add(stmt));
 
-        List<Value> items = new ArrayList<>();
-        Resource current = listHead;
-        Set<Resource> listBlankNodes = new HashSet<>();
-
-        if (currentlyWritingBlankNodes.contains(listHead)) {
-            return false;
-        }
-        currentlyWritingBlankNodes.add(listHead);
-
-        while (current != null && current.isBNode() && !currentlyWritingBlankNodes.contains(current)) {
-            listBlankNodes.add(current);
-            currentlyWritingBlankNodes.add(current);
-
-            final Resource finalCurrentForLambda = current;
-            List<Statement> statements = model.stream()
-                    .filter(stmt -> stmt.getSubject().equals(finalCurrentForLambda))
-                    .toList();
-
-            if (statements.size() != 2) {
-                current = null;
-            } else {
-                Optional<Value> first = statements.stream()
-                        .filter(stmt -> stmt.getPredicate().equals(RDF.first.getIRI()))
-                        .map(Statement::getObject)
-                        .findFirst();
-
-                Optional<Value> rest = statements.stream()
-                        .filter(stmt -> stmt.getPredicate().equals(RDF.rest.getIRI()))
-                        .map(Statement::getObject)
-                        .findFirst();
-
-                if (first.isEmpty() || rest.isEmpty()) {
-                    current = null;
-                } else {
-                    items.add(first.get());
-
-                    if (rest.get().equals(RDF.nil.getIRI())) {
-                        current = null;
-                    } else if (rest.get().isBNode()) {
-                        current = (Resource) rest.get();
-                    } else {
-                        current = null;
-                    }
-                }
+        String continuationIndent = indentation();
+        String predicateSeparator = separator(";", indent + continuationIndent);
+        String objectSeparator = separator(",", indent + continuationIndent.repeat(2));
+        boolean firstPredicate = true;
+        for (var predicate : byPredicate.entrySet()) {
+            if (!firstPredicate) {
+                writer.write(predicateSeparator);
             }
+            firstPredicate = false;
+            writePredicate(writer, predicate.getKey());
+            writer.write(SerializationConstants.SPACE);
+            writeObjects(writer, predicate.getValue(), objectSeparator);
         }
-        currentlyWritingBlankNodes.remove(listHead);
-
-        if (items.isEmpty() || current != null) {
-            listBlankNodes.forEach(currentlyWritingBlankNodes::remove);
-            return false;
-        }
-
-        consumedBlankNodes.addAll(listBlankNodes);
-
-        writer.write(SerializationConstants.OPEN_PARENTHESIS);
-        boolean firstItem = true;
-        for (Value item : items) {
-            if (!firstItem) writer.write(SerializationConstants.SPACE);
-            firstItem = false;
-            writeValue(writer, item);
-        }
-        writer.write(SerializationConstants.CLOSE_PARENTHESIS);
-        return true;
     }
 
-    /**
-     * Determines if a value (subject, predicate, object) is a blank node that has already been
-     * serialized inline (within a '[]' or '()') and should be ignored during top-level serialization.
-     *
-     * @param value the {@link Value} to check.
-     * @return {@code true} if the value is a consumed blank node, {@code false} otherwise.
-     */
+    private void writeObjects(Writer writer, List<Statement> statements, String separator) throws IOException {
+        if (option instanceof PrettyPrintOptions pretty && pretty.sortObjects()) {
+            statements.sort(RdfTermOrder.OBJECTS);
+        }
+        boolean firstObject = true;
+        for (Statement statement : statements) {
+            if (!firstObject) {
+                writer.write(separator);
+            }
+            firstObject = false;
+            writeValue(writer, statement.getObject());
+        }
+    }
+
+    private String separator(String punctuation, String indent) {
+        return option instanceof PrettyPrintOptions pretty && pretty.prettyPrint()
+                ? punctuation + lineEnding() + indent : punctuation + " ";
+    }
+
+    protected String lineEnding() {
+        return option instanceof LineEndingOptions lines ? lines.getLineEnding() : "";
+    }
+
+    private void writeBlankNode(Writer writer, Resource node) throws IOException {
+        var collection = blankNodes.collections().get(node);
+        if (collection != null) {
+            writer.write("(");
+            for (Value item : collection) {
+                writer.write(" ");
+                writeValue(writer, item);
+            }
+            writer.write(" )");
+            return;
+        }
+        var properties = blankNodes.properties().get(node);
+        if (properties != null) {
+            writeInlineBlankNode(writer, properties);
+            return;
+        }
+        String label = option instanceof BlankNodeIdGenerationOptions ids && ids.stableBlankNodeIds()
+                ? blankNodeIds.computeIfAbsent(node, key -> "b" + blankNodeIds.size())
+                : node.stringValue();
+        writer.write(SerializationConstants.BLANK_NODE_PREFIX + label);
+    }
+
     protected boolean isConsumed(Value value) {
-        return value.isBNode() && consumedBlankNodes.contains(value);
+        return value.isBNode() && blankNodes.subjects().contains(value);
     }
-
-    /**
-     * Identifies and returns a set of blank nodes that can be serialized inline (either as '[]' or as '()' for lists).
-     * These nodes will then be "consumed" to prevent their serialization as top-level triples.
-     *
-     * @return A {@link Set} of {@link Resource} representing the blank nodes that will be serialized inline.
-     */
-    @SuppressWarnings("java:S3776")
-    protected Set<Resource> precomputeInlineBlankNodesAndLists() {
-        Set<Resource> precomputed = new HashSet<>();
-        for (Statement stmt : model) {
-            if (stmt.getSubject().isBNode()) {
-                Resource bNodeSubject = stmt.getSubject();
-                if (this.option instanceof AbstractTFamilyOptions tFamilyOptions && tFamilyOptions.useCollections() && isRDFListHead(bNodeSubject)) {
-                    Set<Resource> listNodes = detectListNodes(bNodeSubject);
-                    if (!listNodes.isEmpty()) {
-                        precomputed.addAll(listNodes);
-                    }
-                }
-                if (this.option instanceof AbstractTFamilyOptions tFamilyOptions && tFamilyOptions.getBlankNodeStyle() == BlankNodeStyle.ANONYMOUS) {
-                    List<Statement> properties = model.stream()
-                            .filter(s -> s.getSubject().equals(bNodeSubject))
-                            .toList();
-
-                    boolean isPartOfList = properties.stream().anyMatch(s ->
-                            s.getPredicate().equals(RDF.first.getIRI()) ||
-                                    s.getPredicate().equals(RDF.rest.getIRI())
-                    );
-
-                    boolean usedAsTopLevelSubject = model.stream()
-                            .anyMatch(s -> s.getSubject().equals(bNodeSubject));
-
-                    if (!properties.isEmpty() && !isPartOfList && !usedAsTopLevelSubject) {
-                        precomputed.add(bNodeSubject);
-                    }
-                }
-            }
-        }
-        return precomputed;
-    }
-
-    /**
-     * Traverses an RDF list starting from the given head and collects all list nodes.
-     *
-     * @param head the blank node that may be the head of an RDF list
-     * @return the set of blank nodes that form the list, or an empty set if not a valid list
-     */
-    private Set<Resource> detectListNodes(Resource head) {
-        Set<Resource> listNodes = new HashSet<>();
-        Set<Resource> visited = new HashSet<>();
-        Resource current = head;
-
-        while (current != null && current.isBNode() && !visited.contains(current)) {
-            visited.add(current);
-            listNodes.add(current);
-
-            final Resource finalCurrent = current;
-            List<Statement> props = model.stream()
-                    .filter(s -> s.getSubject().equals(finalCurrent))
-                    .toList();
-
-            if (props.size() != 2) {
-                return Collections.emptySet();
-            }
-
-            Optional<Value> first = props.stream()
-                    .filter(s -> s.getPredicate().equals(RDF.first.getIRI()))
-                    .map(Statement::getObject)
-                    .findFirst();
-
-            Optional<Value> rest = props.stream()
-                    .filter(s -> s.getPredicate().equals(RDF.rest.getIRI()))
-                    .map(Statement::getObject)
-                    .findFirst();
-
-            if (!first.isPresent() || !rest.isPresent()) {
-                return Collections.emptySet();
-            }
-
-            if (rest.get().equals(RDF.nil.getIRI())) {
-                current = null;
-            } else if (rest.get().isBNode()) {
-                current = (Resource) rest.get();
-            } else {
-                return Collections.emptySet();
-            }
-        }
-        return current == null ? listNodes : Collections.emptySet();
-    }
-
-    /**
-     * Checks if a given blank node is the head of an RDF list.
-     *
-     * @param bNode the blank node to check.
-     * @return true if it's the head of an RDF list, false otherwise.
-     */
-    protected boolean isRDFListHead(Resource bNode) {
-        boolean hasFirstAndRest = model.stream()
-                .filter(stmt -> stmt.getSubject().equals(bNode))
-                .anyMatch(stmt -> stmt.getPredicate().equals(RDF.first.getIRI()))
-                &&
-                model.stream()
-                        .filter(stmt -> stmt.getSubject().equals(bNode))
-                        .anyMatch(stmt -> stmt.getPredicate().equals(RDF.rest.getIRI()));
-
-        boolean isObjectOfRest = model.stream()
-                .filter(stmt -> stmt.getPredicate().equals(RDF.rest.getIRI()))
-                .anyMatch(stmt -> stmt.getObject().equals(bNode));
-
-        return hasFirstAndRest && !isObjectOfRest;
-    }
-
 
     /**
      * Adds a prefix-namespace URI mapping to the internal mappings.
@@ -933,28 +681,40 @@ public abstract class AbstractGraphSerializer implements RDFSerializer {
 
 
     /**
-     * Abstract method to escape special characters in an IRI string for the specific format.
+     * Escapes an IRI for Turtle or TriG.
      *
      * @param iri The IRI to escape.
      * @return The escaped IRI.
      */
-    protected abstract String escapeIRIString(String iri);
+    protected String escapeIRIString(String iri) {
+        return RdfEscapes.iri(iri, escapeUnicode());
+    }
 
     /**
-     * Abstract method to escape special characters in string literals.
+     * Escapes a single-line Turtle or TriG literal.
      *
      * @param value The string value of the literal to escape.
      * @return The escaped string.
      */
-    protected abstract String escapeLiteralString(String value);
+    protected String escapeLiteralString(String value) {
+        return RdfEscapes.literal(value, escapeUnicode());
+    }
+
+    private boolean escapeUnicode() {
+        return option instanceof AbstractSerializerOptions options && options.escapeUnicode();
+    }
 
     /**
-     * Abstract method to escape special characters in multi-line literals (triple-quotes).
+     * Escapes a triple-quoted literal while preserving its line feeds.
      *
      * @param value The string value of the literal to escape.
      * @return The escaped string.
      */
-    protected abstract String escapeMultilineLiteralString(String value);
+    protected String escapeMultilineLiteralString(String value) {
+        return Arrays.stream(value.split("\n", -1))
+                .map(this::escapeLiteralString)
+                .collect(Collectors.joining("\n"));
+    }
 
     /**
      * Validates RDF values before serialization.

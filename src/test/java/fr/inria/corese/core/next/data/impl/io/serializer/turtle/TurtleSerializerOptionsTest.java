@@ -5,7 +5,7 @@ import fr.inria.corese.core.next.data.api.vocabulary.OWL;
 import fr.inria.corese.core.next.data.api.vocabulary.RDF;
 import fr.inria.corese.core.next.data.api.vocabulary.RDFS;
 import fr.inria.corese.core.next.data.api.vocabulary.XSD;
-import fr.inria.corese.core.next.data.impl.io.serializer.option.BlankNodeStyle;
+import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeStyle;
 import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
 import fr.inria.corese.core.next.data.api.io.serializer.option.PrefixOrdering;
 import fr.inria.corese.core.next.data.impl.io.serializer.support.SerializationConstants;
@@ -54,7 +54,6 @@ class TurtleSerializerOptionsTest {
         assertTrue(config.useMultilineLiterals(), "Default useMultilineLiterals should be true");
         assertTrue(config.prettyPrint(), "Default prettyPrint should be true");
         assertEquals(SerializationConstants.DEFAULT_INDENTATION, config.getIndent(), "Default indent should be " + SerializationConstants.DEFAULT_INDENTATION);
-        assertEquals(80, config.getMaxLineLength(), "Default maxLineLength should be 80");
         assertTrue(config.groupBySubject(), "Default groupBySubject should be true");
 
         assertTrue(config.isStrictMode(), "Default strictMode should be true");
@@ -157,16 +156,6 @@ class TurtleSerializerOptionsTest {
                 .indent(customIndent)
                 .build();
         assertEquals(customIndent, config.getIndent(), "indent should be overridden to custom value");
-    }
-
-    @Test
-    @DisplayName("Builder should allow overriding maxLineLength")
-    void builderShouldallowoverridingmaxlinelength() {
-        int customLength = 120;
-        TurtleSerializerOptions config = new TurtleSerializerOptions.Builder()
-                .maxLineLength(customLength)
-                .build();
-        assertEquals(customLength, config.getMaxLineLength(), "maxLineLength should be overridden to custom value");
     }
 
     @Test

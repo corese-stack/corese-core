@@ -1,19 +1,18 @@
 package fr.inria.corese.core.next.data.api.io.serializer.option;
 
-/**
- * Defines the policy for serializing literal datatypes.
- */
+import fr.inria.corese.core.next.data.api.literal.XSDDatatype;
+import fr.inria.corese.core.next.data.api.term.Literal;
+
+/** Controls explicit datatype syntax without changing the literal's RDF term. */
 public enum LiteralDatatypePolicy {
-    /**
-     * Only show datatype if it's not xsd:string and not rdf:langString.
-     */
+    /** Omit xsd:string, which is implicit in the supported RDF syntaxes. */
     MINIMAL,
-    /**
-     * Always show the full datatype, even for xsd:string.
-     */
-    ALWAYS_TYPED,
-    /**
-     * Only show explicit datatype for XSD types (non-XSD datatypes might be omitted or full URI).
-     */
-    XSD_TYPED
+    /** Include xsd:string as well as other datatypes. */
+    ALWAYS_TYPED;
+
+    /** Language-tagged literals use their language syntax instead of a datatype. */
+    public boolean writesDatatype(Literal literal) {
+        return literal.getLanguage().isEmpty() && literal.getDatatype() != null
+                && (this == ALWAYS_TYPED || !literal.getDatatype().equals(XSDDatatype.STRING.getIRI()));
+    }
 }

@@ -3,7 +3,9 @@ package fr.inria.corese.core.next.data.api.io.serializer;
 import fr.inria.corese.core.next.data.api.io.option.BaseIRIOptions;
 import fr.inria.corese.core.next.data.api.io.option.RDFSerializationOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeIdGenerationOptions;
+import fr.inria.corese.core.next.data.api.io.serializer.option.BlankNodeStyle;
 import fr.inria.corese.core.next.data.api.io.serializer.option.DatatypePolicyOptions;
+import fr.inria.corese.core.next.data.api.io.serializer.option.GraphStyleOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.LineEndingOptions;
 import fr.inria.corese.core.next.data.api.io.serializer.option.LiteralDatatypePolicy;
 import fr.inria.corese.core.next.data.api.io.serializer.option.PrefixOrdering;
@@ -24,6 +26,7 @@ public final class RDFSerializerOptions implements
         LineEndingOptions,
         BlankNodeIdGenerationOptions,
         DatatypePolicyOptions,
+        GraphStyleOptions,
         PrettyPrintOptions {
 
     private final String baseIRI;
@@ -32,9 +35,12 @@ public final class RDFSerializerOptions implements
     private final LiteralDatatypePolicy literalDatatypePolicy;
     private final String indent;
     private final boolean prettyPrint;
-    private final int maxLineLength;
     private final boolean sortSubjects;
     private final boolean sortPredicates;
+    private final boolean sortObjects;
+    private final boolean usePrefixes;
+    private final boolean useMultilineLiterals;
+    private final BlankNodeStyle blankNodeStyle;
     private final PrefixOrdering prefixOrdering;
 
     private RDFSerializerOptions(Builder builder) {
@@ -44,9 +50,12 @@ public final class RDFSerializerOptions implements
         this.literalDatatypePolicy = builder.literalDatatypePolicy;
         this.indent = builder.indent;
         this.prettyPrint = builder.prettyPrint;
-        this.maxLineLength = builder.maxLineLength;
         this.sortSubjects = builder.sortSubjects;
         this.sortPredicates = builder.sortPredicates;
+        this.sortObjects = builder.sortObjects;
+        this.usePrefixes = builder.usePrefixes;
+        this.useMultilineLiterals = builder.useMultilineLiterals;
+        this.blankNodeStyle = builder.blankNodeStyle;
         this.prefixOrdering = builder.prefixOrdering;
     }
 
@@ -85,11 +94,6 @@ public final class RDFSerializerOptions implements
     }
 
     @Override
-    public int getMaxLineLength() {
-        return maxLineLength;
-    }
-
-    @Override
     public boolean sortSubjects() {
         return sortSubjects;
     }
@@ -97,6 +101,26 @@ public final class RDFSerializerOptions implements
     @Override
     public boolean sortPredicates() {
         return sortPredicates;
+    }
+
+    @Override
+    public boolean sortObjects() {
+        return sortObjects;
+    }
+
+    @Override
+    public boolean usePrefixes() {
+        return usePrefixes;
+    }
+
+    @Override
+    public boolean useMultilineLiterals() {
+        return useMultilineLiterals;
+    }
+
+    @Override
+    public BlankNodeStyle getBlankNodeStyle() {
+        return blankNodeStyle;
     }
 
     @Override
@@ -111,9 +135,12 @@ public final class RDFSerializerOptions implements
         private LiteralDatatypePolicy literalDatatypePolicy = LiteralDatatypePolicy.MINIMAL;
         private boolean prettyPrint = true;
         private String indent = "    ";
-        private int maxLineLength = 80;
         private boolean sortSubjects;
         private boolean sortPredicates;
+        private boolean sortObjects;
+        private boolean usePrefixes = true;
+        private boolean useMultilineLiterals;
+        private BlankNodeStyle blankNodeStyle = BlankNodeStyle.NAMED;
         private PrefixOrdering prefixOrdering = PrefixOrdering.ALPHABETICAL;
 
         private Builder() {
@@ -149,14 +176,6 @@ public final class RDFSerializerOptions implements
             return this;
         }
 
-        public Builder maxLineLength(int maxLineLength) {
-            if (maxLineLength < 1) {
-                throw new IllegalArgumentException("maxLineLength must be positive");
-            }
-            this.maxLineLength = maxLineLength;
-            return this;
-        }
-
         public Builder sortSubjects(boolean sortSubjects) {
             this.sortSubjects = sortSubjects;
             return this;
@@ -164,6 +183,26 @@ public final class RDFSerializerOptions implements
 
         public Builder sortPredicates(boolean sortPredicates) {
             this.sortPredicates = sortPredicates;
+            return this;
+        }
+
+        public Builder sortObjects(boolean sortObjects) {
+            this.sortObjects = sortObjects;
+            return this;
+        }
+
+        public Builder usePrefixes(boolean usePrefixes) {
+            this.usePrefixes = usePrefixes;
+            return this;
+        }
+
+        public Builder useMultilineLiterals(boolean useMultilineLiterals) {
+            this.useMultilineLiterals = useMultilineLiterals;
+            return this;
+        }
+
+        public Builder blankNodeStyle(BlankNodeStyle blankNodeStyle) {
+            this.blankNodeStyle = Objects.requireNonNull(blankNodeStyle, "blankNodeStyle");
             return this;
         }
 

@@ -237,6 +237,22 @@ public final class CoreseIO {
         serializer(source, format, options).write(destination);
     }
 
+    public static void write(
+            Model source,
+            RDFFormat format,
+            RDFSerializationOptions options,
+            OutputStream destination) {
+        serializer(source, format, options).write(destination);
+    }
+
+    public static void write(
+            Model source,
+            RDFFormat format,
+            RDFSerializationOptions options,
+            Path destination) {
+        serializer(source, format, options).write(destination);
+    }
+
     public static void write(StatementResult source, RDFFormat format, Writer destination) {
         serializer(source, format).write(destination);
     }
