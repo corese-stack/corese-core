@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import fr.inria.corese.core.next.data.api.term.SimpleIRI;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class IRIUtilsTest {
 
@@ -62,6 +65,26 @@ class IRIUtilsTest {
         assertEquals("", IRIUtils.guessLocalName(BLANK_NODE));
         assertEquals("obj&quot;ect&apos", IRIUtils.guessLocalName(URI_WITH_UNEXPECTED_CHARACTERS_OBJECT));
         assertEquals("sub&ject", IRIUtils.guessLocalName(URI_WITH_UNEXPECTED_CHARACTERS_SUBJECT));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "http://example.org:8080, http://example.org:8080, ''",
+        "http://example.org?redirect=/a, http://example.org?redirect=/a, ''",
+        "http://example.org/path?redirect=/a, http://example.org/, path",
+        "http://example.org/path?q=1#fragment, http://example.org/path#, fragment"
+    })
+    void inferredIriPartsMatchUtilityMethods(String value, String namespace, String localName) {
+        assertEquals(namespace, IRIUtils.guessNamespace(value));
+        assertEquals(localName, IRIUtils.guessLocalName(value));
+        var iri = new SimpleIRI(value);
+        var trusted = SimpleIRI.createTrusted(value);
+        assertEquals(namespace, iri.getNamespace());
+        assertEquals(localName, iri.getLocalName());
+        assertEquals(namespace, trusted.getNamespace());
+        assertEquals(localName, trusted.getLocalName());
+        assertEquals(value, iri.stringValue());
+        assertEquals(iri.hashCode(), trusted.hashCode());
     }
 
     @Test

@@ -1,19 +1,27 @@
 package fr.inria.corese.core.next.query.impl.repository;
 
+import fr.inria.corese.core.next.data.Values;
+import fr.inria.corese.core.next.data.api.exception.ParsingException;
+import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
 import fr.inria.corese.core.next.query.api.exception.RepositoryException;
 import fr.inria.corese.core.next.query.api.repository.Repository;
 import fr.inria.corese.core.next.storage.api.StorageManager;
+import fr.inria.corese.core.next.storage.api.operations.MutationOperations;
 import fr.inria.corese.core.next.storage.api.transaction.Transaction;
 import fr.inria.corese.core.next.storage.api.transaction.TransactionManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.StringReader;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,11 +30,13 @@ class CoreseRepositoryConnectionTransactionTest {
 
     private CoreseRepositoryConnection connection;
     private Transaction transaction;
+    private Repository repository;
+    private StorageManager storage;
 
     @BeforeEach
     void setUp() {
-        Repository repository = mock(Repository.class);
-        StorageManager storage = mock(StorageManager.class);
+        repository = mock(Repository.class);
+        storage = mock(StorageManager.class);
         TransactionManager transactionManager = mock(TransactionManager.class);
         transaction = mock(Transaction.class);
         AtomicBoolean active = new AtomicBoolean();
@@ -76,6 +86,29 @@ class CoreseRepositoryConnectionTransactionTest {
 
         assertFalse(connection.isActive());
         verify(transaction).rollback();
+    }
+
+    @Test
+    void loadPreservesParseFailureWhenPublishingPartialImportFails() {
+        MutationOperations mutations = mock(MutationOperations.class);
+        IllegalStateException flushFailure = new IllegalStateException("Flush failed");
+        when(repository.getValueFactory()).thenReturn(Values.factory());
+        when(storage.mutations()).thenReturn(mutations);
+        doThrow(flushFailure).when(mutations).addAll(any());
+
+        try (var activeConnection = connection) {
+            activeConnection.begin();
+            StringReader input = new StringReader("""
+                    <urn:s> <urn:p> <urn:o> .
+                    <urn:s> <urn:p> <urn:o>
+                    """);
+            ParsingException failure = assertThrows(ParsingException.class,
+                    () -> activeConnection.load(input, RDFFormat.NTRIPLES));
+
+            assertTrue(failure.getMessage().contains("Expected '.'"));
+            assertArrayEquals(new Throwable[]{flushFailure}, failure.getSuppressed());
+            assertTrue(activeConnection.isActive());
+        }
     }
 
     @Test

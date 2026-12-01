@@ -125,15 +125,10 @@ public interface RepositoryConnection extends AutoCloseable {
     }
 
     /**
-     * Loads a file with an explicit format and parsing options. Unlike
-     * {@link #load(Path, RDFFormat, Resource...)}, this overload does not wrap the
-     * import in an implicit transaction: triples are written directly to the store,
-     * matching the per-triple semantics of {@link #add(Statement)}. Callers that
-     * need atomicity should start their own transaction before calling this method.
-     *
-     * <p>This overload is intended for high-throughput bulk imports where the
-     * caller controls transaction boundaries and may need format-specific options
-     * such as lenient IRI validation for N-Triples and N-Quads.</p>
+     * Loads a file with an explicit format and parsing options.
+     * The default implementation uses the existing format-specific loader with its default options.
+     * Context and transaction semantics are those of
+     * {@link #load(Reader, RDFFormat, String, Resource...)}.
      *
      * @param source   RDF file, opened and closed by this method
      * @param format   explicit format, independent of the file extension
@@ -143,7 +138,10 @@ public interface RepositoryConnection extends AutoCloseable {
      * @throws RepositoryException if the file cannot be read
      * @throws fr.inria.corese.core.next.data.api.exception.ParsingException if parsing fails
      */
-    void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts);
+    default void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts) {
+        Objects.requireNonNull(options, "options");
+        load(source, format, contexts);
+    }
 
     /**
      * Loads a caller-owned byte stream without an external base IRI.

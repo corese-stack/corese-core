@@ -70,6 +70,8 @@ import java.nio.file.Path;
 public final class CoreseRepositoryConnection implements RepositoryConnection {
 
     private static final String PARAM_DESTINATION = "destination";
+    private static final String PARAM_SOURCE = "source";
+    private static final String PARAM_FORMAT = "format";
     private static final RDFParserFactory RDF_PARSER_FACTORY = new DefaultRDFParserFactory();
     private static final RDFSerializerFactory RDF_SERIALIZER_FACTORY = new DefaultRDFSerializerFactory();
 
@@ -77,12 +79,18 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
     private final StorageManager storage;
     private final SparqlQueryExecutor executor;
     private final SparqlParser parser;
+    private final int importFlushThreshold;
     private Dataset connectionDataset;
     private Transaction transaction;
     private boolean open = true;
 
     CoreseRepositoryConnection(Repository repository, StorageManager storage) {
+        this(repository, storage, RepositoryImportModel.FLUSH_THRESHOLD);
+    }
+
+    CoreseRepositoryConnection(Repository repository, StorageManager storage, int importFlushThreshold) {
         this.repository = repository;
+        this.importFlushThreshold = importFlushThreshold;
         this.storage = storage;
         this.executor = new SparqlQueryExecutor(storage);
         this.parser = new SparqlParser();
@@ -121,62 +129,63 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
 
     @Override
     public void load(InputStream source, RDFFormat format, String baseIRI, Resource... contexts) {
-        Objects.requireNonNull(source, "source");
-        importData(format, contexts, rdfParser -> rdfParser.parse(source, baseIRI));
+        Objects.requireNonNull(source, PARAM_SOURCE);
+        importData(format, null, contexts, rdfParser -> rdfParser.parse(source, baseIRI));
     }
 
     @Override
     public void load(Reader source, RDFFormat format, String baseIRI, Resource... contexts) {
-        Objects.requireNonNull(source, "source");
-        importData(format, contexts, rdfParser -> rdfParser.parse(source, baseIRI));
+        Objects.requireNonNull(source, PARAM_SOURCE);
+        importData(format, null, contexts, rdfParser -> rdfParser.parse(source, baseIRI));
     }
 
     @Override
     public void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts) {
-        Objects.requireNonNull(source, "source");
-        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(source, PARAM_SOURCE);
+        Objects.requireNonNull(format, PARAM_FORMAT);
         Objects.requireNonNull(options, "options");
         try (InputStream input = Files.newInputStream(source)) {
             String baseIRI = source.toAbsolutePath().normalize().toUri().toString();
-            importDataDirect(format, options, contexts, rdfParser -> rdfParser.parse(input, baseIRI));
+            importData(format, options, contexts, rdfParser -> rdfParser.parse(input, baseIRI));
         } catch (IOException failure) {
             throw new RepositoryException("Could not read RDF from " + source, failure);
         }
     }
 
-    private void importData(RDFFormat format, Resource[] contexts, Consumer<RDFParser> action) {
+    private void importData(RDFFormat format, RDFParsingOptions options, Resource[] contexts,
+                            Consumer<RDFParser> action) {
         checkOpen();
-        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(format, PARAM_FORMAT);
         Objects.requireNonNull(contexts, "contexts");
         RepositoryImportModel target = new RepositoryImportModel(
-                StorageModels.create(storage), getValueFactory(), contexts, storage.mutations());
-        RDFParser rdfParser = RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory());
+                StorageModels.create(storage), getValueFactory(), contexts, storage.mutations(), importFlushThreshold);
+        RDFParser rdfParser = options == null
+                ? RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory())
+                : RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory(), options);
         if (isActive()) {
-            try {
-                action.accept(rdfParser);
-            } finally {
-                target.flush();
-            }
+            parseAndPublish(target, rdfParser, action, true);
         } else {
-            inTransaction(connection -> { action.accept(rdfParser); target.flush(); });
+            inTransaction(connection -> parseAndPublish(target, rdfParser, action, false));
         }
     }
 
-    /**
-     * Imports RDF data directly into the store without an implicit transaction.
-     * Triples are written to the committed state immediately (like {@link #add}),
-     * which avoids the snapshot-copy and merge overhead of the transactional path.
-     * Callers that require atomicity must start their own transaction beforehand.
-     */
-    private void importDataDirect(RDFFormat format, RDFParsingOptions options, Resource[] contexts,
-                                   Consumer<RDFParser> action) {
-        checkOpen();
-        Objects.requireNonNull(format, "format");
-        Objects.requireNonNull(contexts, "contexts");
-        RepositoryImportModel target = new RepositoryImportModel(
-                StorageModels.create(storage), getValueFactory(), contexts, storage.mutations());
-        RDFParser rdfParser = RDF_PARSER_FACTORY.createRDFParser(format, target, getValueFactory(), options);
-        action.accept(rdfParser);
+    @SuppressWarnings("java:S1181") // Preserve the original failure even if publishing the partial import throws.
+    private static void parseAndPublish(RepositoryImportModel target, RDFParser parser,
+                                        Consumer<RDFParser> action, boolean publishPartial) {
+        try {
+            action.accept(parser);
+        } catch (RuntimeException | Error failure) {
+            if (publishPartial) {
+                try {
+                    target.flush();
+                } catch (RuntimeException | Error flushFailure) {
+                    if (failure != flushFailure) {
+                        failure.addSuppressed(flushFailure);
+                    }
+                }
+            }
+            throw failure;
+        }
         target.flush();
     }
 
@@ -200,7 +209,7 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
 
     private void exportData(RDFFormat format, Resource[] contexts, Consumer<RDFSerializer> action) {
         checkOpen();
-        Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(format, PARAM_FORMAT);
         Objects.requireNonNull(contexts, "contexts");
         try (StatementResult statements = getStatements(null, null, null, contexts)) {
             Iterable<Statement> source = format.supportsNamedGraphs()

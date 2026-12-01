@@ -22,11 +22,13 @@ public final class IRIUtils {
     private static final String HASH = "#";
     private static final String FILE_PROTOCOL_SIMPLE = "file:/";
     private static final String FILE_PROTOCOL = "file://";
+    /** Maximum IRI length in UTF-16 code units. */
+    public static final int MAX_IRI_LENGTH = 2048;
+
     private static final String FILE_PROTOCOL_TRIPLE_SLASH = "file:///";
 
     private static final Pattern ABSOLUTE_IRI_PATTERN = Pattern.compile("^[\\w\\-]+:\\S*$");
     private static final Pattern STANDARD_IRI_PATTERN = Pattern.compile("^(([^:/?# \\t\\r\\n]+):)(\\/\\/([^/?# \\t\\r\\n]*))?([^?# \\t\\r\\n]*)(\\?([^# \\t\\r\\n]*))?(#(.*))?");
-    private static final int MAX_IRI_LENGTH = 2048;
     private static final int MAX_CONSECUTIVE_SUSPICIOUS_REPEATS = 10;
 
 
@@ -37,76 +39,33 @@ public final class IRIUtils {
     }
 
     /**
-     * Guesses the namespace of an IRI using a simple linear scan.
-     * Splits at the last {@code #} (fragment), last {@code /} (path), or {@code :} (scheme-only).
-     *
-     * @param iri The IRI string to be processed.
-     * @return the guessed namespace of the IRI or an empty string if no match is found.
+     * Guesses the namespace of an IRI from its fragment delimiter or path.
+     * An absolute IRI without either delimiter is its own namespace.
      */
     public static String guessNamespace(String iri) {
+        int split = splitPosition(iri);
+        if (split >= 0) {
+            return namespaceAt(iri, split);
+        }
         if (isInvalidInput(iri)) {
-            return "";
+            return EMPTY_STRING;
         }
-        // Fragment takes priority: everything up to and including '#' is namespace.
-        int hash = iri.lastIndexOf('#');
-        if (hash >= 0) {
-            // Strip any query string that appears before the fragment delimiter.
-            int query = iri.lastIndexOf('?', hash - 1);
-            if (query >= 0) {
-                return iri.substring(0, query) + "#";
-            }
-            return iri.substring(0, hash + 1);
-        }
-        // Then last slash: everything up to and including '/' is namespace.
-        int slash = iri.lastIndexOf('/');
-        if (slash >= 0) {
-            return iri.substring(0, slash + 1);
-        }
-        // No slash or hash: entire IRI is namespace only if it has a valid scheme (e.g. urn:isbn:123).
-        // Blank nodes (_:localname) or other non-scheme strings return "".
         int colon = iri.indexOf(':');
-        if (colon > 0 && isValidScheme(iri.substring(0, colon))) {
-            return iri;
-        }
-        return "";
+        return colon > 0 && isValidScheme(iri.substring(0, colon)) ? iri : EMPTY_STRING;
     }
 
     /**
-     * Guesses the local name of an IRI using a simple linear scan.
-     * Returns the fragment (after {@code #}), last path segment (after last {@code /}),
-     * or empty string when the IRI ends with a delimiter.
-     *
-     * @param iri The IRI string to be processed.
-     * @return the guessed local name of the IRI or an empty string if no match is found.
+     * Guesses the local name from the fragment or the last path segment.
      */
     public static String guessLocalName(String iri) {
-        if (isInvalidInput(iri)) {
-            return "";
-        }
-        int hash = iri.lastIndexOf('#');
-        if (hash >= 0) {
-            return iri.substring(hash + 1);
-        }
-        int slash = iri.lastIndexOf('/');
-        if (slash >= 0) {
-            String local = iri.substring(slash + 1);
-            // Strip any query string from the local name.
-            int query = local.indexOf('?');
-            return query >= 0 ? local.substring(0, query) : local;
-        }
-        return "";
+        int split = splitPosition(iri);
+        return split >= 0 ? localNameAt(iri, split) : EMPTY_STRING;
     }
 
     /**
-     * Returns the split position for namespace/localName decomposition.
-     * Returns the index of the last {@code #} if present, otherwise the last {@code /}.
-     * Returns -1 if neither is found or input is invalid.
-     * <p>
-     * Use this instead of calling {@link #guessNamespace} and {@link #guessLocalName} separately
-     * to halve the number of {@code lastIndexOf} scans per IRI construction.
-     *
-     * @param iri The IRI string to be processed.
-     * @return index of the split delimiter, or -1.
+     * Returns the index of the last fragment delimiter, otherwise the last slash
+     * before the query, excluding the two slashes introducing an authority.
+     * Returns -1 if there is no split or the input is invalid.
      */
     public static int splitPosition(String iri) {
         if (isInvalidInput(iri)) {
@@ -116,7 +75,34 @@ public final class IRIUtils {
         if (hash >= 0) {
             return hash;
         }
-        return iri.lastIndexOf('/');
+        int query = iri.indexOf('?');
+        int slash = iri.lastIndexOf('/', query >= 0 ? query - 1 : iri.length() - 1);
+        int colon = iri.indexOf(':');
+        if (colon >= 0 && slash == colon + 2 && iri.startsWith(DOUBLE_SLASH, colon + 1)) {
+            return -1;
+        }
+        return slash;
+    }
+
+    static String namespaceAt(String iri, int split) {
+        if (split < 0) {
+            return iri;
+        }
+        if (iri.charAt(split) == '#') {
+            int query = iri.indexOf('?');
+            if (query >= 0 && query < split) {
+                return iri.substring(0, query) + HASH;
+            }
+        }
+        return iri.substring(0, split + 1);
+    }
+
+    static String localNameAt(String iri, int split) {
+        if (split < 0) {
+            return EMPTY_STRING;
+        }
+        int query = iri.charAt(split) == '/' ? iri.indexOf('?', split + 1) : -1;
+        return iri.substring(split + 1, query >= 0 ? query : iri.length());
     }
 
     /**

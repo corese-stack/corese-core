@@ -155,7 +155,7 @@ final class TripleIndex {
     static TripleIndex forStaging(final int expectedTerms) {
         // expectedTerms ≈ 3 × triples (S+P+O roles); subjects are ~1/3 of that.
         // Pre-size the root DenseTermTable to avoid ~20 rehashes for large batches.
-        final int rootHint = expectedTerms > 0 ? Math.min(50_000, Math.max(8, expectedTerms / 3)) : 8;
+        final int rootHint = Math.clamp(expectedTerms / 3, 8, 50_000);
         final TripleIndex index = new TripleIndex(Order.SPO, rootHint);
         if (expectedTerms > 0) {
             index.stagingTerms = new StagingTerms(expectedTerms);
@@ -254,17 +254,10 @@ final class TripleIndex {
      * Pre-seeds the staging dictionary from this SPO index and an external OSP source, before the first
      * {@link #add(Statement, Resource)} call in an incremental merge.
      *
-     * <p>
-     * The normal lazy seeding inside {@code add()} reconstructs singleton-third object keys via
-     * {@link StagingTerms#intern}, which creates new {@link TermKey} instances instead of reusing the
-     * original canonical objects. The OSP root keys are the authoritative canonical keys for all object
-     * values; seeding from them here ensures that singleton-only objects reuse the same key objects that
-     * exist in the published POS and OSP indexes, preserving the cross-index canonical identity
-     * invariant checked by {@code MemoryStorageAssertions.verifyCanonical}.
-     *
-     * <p>
-     * When {@code stagingTerms} is non-null on entry to {@link #add(Statement, Resource)}, the lazy
-     * seeding block is skipped entirely, so this pre-seeding takes full effect.
+     * Uses SPO roots and branches for subjects and predicates, and OSP roots for objects.
+     * This preserves canonical key identity across permutations, including objects whose keys
+     * are omitted in singleton SPO entries. The traversal visits one entry per distinct
+     * subject, subject/predicate pair, and object.
      *
      * @param ospSource completed OSP index whose root keys are the canonical keys for all object values
      * @throws IllegalStateException if staging is already initialised or this is not an SPO index
@@ -278,13 +271,6 @@ final class TripleIndex {
         roots.forEach((first, branch) -> stagingTerms.putIfAbsent(first, first));
         // Pass 2: seed canonical predicate keys from SPO branch keys.
         roots.values().forEach(branch -> branch.forEach((second, entry) -> stagingTerms.putIfAbsent(second, second)));
-        // Pass 3: seed canonical object keys from SPO Leaf entries.
-        roots.values().forEach(branch -> branch.forEach((second, entry) -> {
-            if (entry instanceof Leaf leaf) {
-                leaf.forEach((third, statement) -> stagingTerms.putIfAbsent(third, third));
-            }
-        }));
-        // Pass 4 (fixed): seed canonical object keys from OSP roots.
         ospSource.roots.forEach((ospKey, ospBranch) -> stagingTerms.putIfAbsent(ospKey, ospKey));
     }
 

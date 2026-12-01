@@ -735,9 +735,8 @@ final class IndexedStatementStore
             }
             return count;
         }
-        // Incremental merge: copy SPO and add only new statements (same as before),
-        // but update POS and OSP incrementally instead of rebuilding them from scratch.
-        // This reduces secondary-index work from O(K²·N) to O(K·N) across K flushes.
+        // Each merge copies the existing indexes for atomic publication. Insertion into
+        // POS and OSP is limited to the newly accepted statements.
         final TripleIndex merged = existing.spo.copy();
         // Pre-seed staging from OSP roots so that singleton-third object keys reuse the original
         // canonical TermKey objects rather than creating new ones during the lazy SPO seeding.
