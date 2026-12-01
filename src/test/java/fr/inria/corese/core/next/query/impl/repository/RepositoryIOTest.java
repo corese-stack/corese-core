@@ -3,6 +3,8 @@ package fr.inria.corese.core.next.query.impl.repository;
 import fr.inria.corese.core.next.data.api.exception.ParsingException;
 import fr.inria.corese.core.next.data.api.exception.SerializationException;
 import fr.inria.corese.core.next.data.api.io.format.RDFFormat;
+import fr.inria.corese.core.next.data.api.model.Model;
+import fr.inria.corese.core.next.data.api.model.Statement;
 import fr.inria.corese.core.next.data.api.term.BNode;
 import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.Values;
@@ -11,6 +13,7 @@ import fr.inria.corese.core.next.query.api.exception.RepositoryException;
 import fr.inria.corese.core.next.query.api.repository.RepositoryConnection;
 import fr.inria.corese.core.next.storage.Storages;
 import fr.inria.corese.core.next.storage.api.StorageManager;
+import fr.inria.corese.core.next.storage.api.operations.MutationOperations;
 import fr.inria.corese.core.next.storage.api.operations.QueryOperations;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -122,6 +126,39 @@ class RepositoryIOTest {
                 assertEquals(first.getObject(), statements.next().getSubject());
             }
         }
+    }
+
+    @Test
+    void reusesRenamedBlankNodesAcrossBatchesAndStatementPositions() {
+        var factory = Values.factory();
+        var sink = mock(MutationOperations.class);
+        var model = new RepositoryImportModel(mock(Model.class), factory, new Resource[0], sink, 1);
+        var predicate = factory.createIRI("urn:p");
+        var first = factory.createBNode("shared");
+        var second = factory.createBNode("shared");
+        assertNotSame(first, second);
+
+        var scopedSubject = new AtomicReference<Resource>();
+        when(sink.addAll(any())).thenAnswer(invocation -> {
+            Iterable<Statement> batch = invocation.getArgument(0);
+            var statements = batch.iterator();
+            var statement = statements.next();
+            assertFalse(statements.hasNext());
+            var subject = statement.getSubject();
+            assertNotEquals(first, subject);
+            var previousSubject = scopedSubject.compareAndExchange(null, subject);
+            if (previousSubject != null) {
+                assertSame(previousSubject, subject);
+            }
+            assertSame(subject, statement.getObject());
+            assertSame(subject, statement.getContext());
+            return 1L;
+        });
+
+        model.add(first, predicate, second, first);
+        model.add(second, predicate, first, second);
+
+        verify(sink, times(2)).addAll(any());
     }
 
     @Test

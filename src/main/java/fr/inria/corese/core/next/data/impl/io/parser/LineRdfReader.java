@@ -188,11 +188,24 @@ public final class LineRdfReader {
         if (cache.text != null && tryMatchIriInBuffer(cache.chars, cache.text.length())) {
             return cache.iri;
         }
-        parseIriTextIntoTerm();
+        expect('<');
+        int start = offset;
+        scanIriRun();
+        if (offset < limit && buffer[offset] == '>') {
+            int length = offset - start;
+            offset++;
+            column += length + 1;
+            return resolveIri(new String(buffer, start, length), cache);
+        }
+
+        parseIriTextIntoTerm(start);
         if (termEquals(term, cache.text)) {
             return cache.iri;
         }
-        String text = term.toString();
+        return resolveIri(term.toString(), cache);
+    }
+
+    private IRI resolveIri(String text, IriCache cache) {
         IRI result = iris.get(text);
         if (result == null) {
             validateIri(text);
@@ -248,22 +261,10 @@ public final class LineRdfReader {
         return true;
     }
 
-    /**
-     * Parses {@code <…>} and leaves the raw IRI text (without angle brackets) in {@link #term}.
-     *
-     * <p>Uses a bulk-copy fast path that reads directly from the internal buffer
-     * without a method call per character.  Unicode escape sequences and surrogate
-     * pairs fall through to the slow path.</p>
-     *
-     * <p>Callers that need a {@code String} call {@code term.toString()} only after
-     * confirming a cache miss, avoiding allocation for hits.</p>
-     */
-    private void parseIriTextIntoTerm() throws IOException {
-        expect('<');
+    /** Continues parsing an IRI from its first scanned run. */
+    private void parseIriTextIntoTerm(int runStart) throws IOException {
         term.setLength(0);
-        while (peek() != -1) {
-            int runStart = offset;
-            scanIriRun();
+        while (true) {
             appendRun(runStart);
             if (offset < limit) {
                 if (buffer[offset] == '>') {
@@ -273,19 +274,32 @@ public final class LineRdfReader {
                 }
                 appendIriCharacter();
             }
+            if (peek() == -1) {
+                throw iriError(UNTERMINATED_IRI);
+            }
+            runStart = offset;
+            scanIriRun();
         }
-        throw iriError(UNTERMINATED_IRI);
     }
 
     private void scanIriRun() {
         while (offset < limit) {
             char c = buffer[offset];
-            if (c == '>' || c == '\\' || c < 0x21 || c < 128 && FORBIDDEN_IRI_ASCII[c]
-                    || Character.isSurrogate(c)) {
+            if (c == '>' || c == '\\' || c < 0x21 || c < 128 && FORBIDDEN_IRI_ASCII[c]) {
                 return;
+            }
+            if (Character.isSurrogate(c)) {
+                if (!hasSurrogatePair(c)) {
+                    return;
+                }
+                offset++;
             }
             offset++;
         }
+    }
+
+    private boolean hasSurrogatePair(char first) {
+        return offset + 1 < limit && Character.isSurrogatePair(first, buffer[offset + 1]);
     }
 
     private void appendIriCharacter() throws IOException {

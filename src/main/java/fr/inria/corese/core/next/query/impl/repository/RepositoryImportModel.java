@@ -12,9 +12,11 @@ import fr.inria.corese.core.next.data.spi.model.AbstractModel;
 import fr.inria.corese.core.next.storage.api.operations.MutationOperations;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -26,24 +28,23 @@ import java.util.Set;
  */
 @SuppressWarnings("java:S2160") // Inherit RDF set equality; adapter configuration is not part of statement equality.
 final class RepositoryImportModel extends AbstractModel {
+    /** Maximum statements per batch by default. */
+    static final int FLUSH_THRESHOLD = 5_000_000;
+
+    /** Bounds the number of named graph partitions staged by a batch. */
+    private static final int GRAPH_FLUSH_THRESHOLD = 50_000;
+
     private final Model target;
     private final ValueFactory factory;
     private final Resource[] contexts;
     private final String blankNodePrefix;
     private final MutationOperations bulkSink;
+    private final int flushThreshold;
     private final List<Statement> buffer = new ArrayList<>();
     private final Set<Resource> bufferedGraphs = new HashSet<>();
-    private final int flushThreshold;
 
-    /** Maximum statements buffered before an intermediate flush to bound heap usage. */
-    static final int FLUSH_THRESHOLD = 5_000_000;
-    /**
-     * Maximum distinct named graphs accumulated in the buffer before an intermediate flush.
-     * Files with many unique graph labels (e.g. N-Quads with per-triple provenance) create
-     * one StagedPartition per graph in addAll(), each with its own TripleIndex. Beyond this
-     * limit the heap pressure and GC overhead outweigh batching gains.
-     */
-    private static final int GRAPH_FLUSH_THRESHOLD = 50_000;
+    // Parsers may emit different objects for the same source label, even across batches.
+    private final Map<String, BNode> scopedBlankNodes = new HashMap<>();
 
     /**
      * Creates a batch-buffering view for one import. Statements are accumulated in
@@ -83,14 +84,8 @@ final class RepositoryImportModel extends AbstractModel {
     @Override
     public boolean add(Resource subject, IRI predicate, Value object, Resource... sourceContexts) {
         Resource scopedSubject = scope(subject);
-        Value scopedObject = object instanceof BNode blank ? scope(blank) : object;
-        bufferStatements(scopedSubject, predicate, scopedObject, sourceContexts);
-        return true;
-    }
+        Value scopedObject = object instanceof BNode blank ? scopeBlankNode(blank) : object;
 
-    private void bufferStatements(Resource scopedSubject, IRI predicate, Value scopedObject,
-            Resource[] sourceContexts) {
-        // Batch path: accumulate scoped statements; deduplication happens in addAll().
         if (contexts.length != 0) {
             for (Resource ctx : contexts) {
                 buffer(factory.createStatement(scopedSubject, predicate, scopedObject, ctx), ctx);
@@ -103,6 +98,7 @@ final class RepositoryImportModel extends AbstractModel {
                 buffer(factory.createStatement(scopedSubject, predicate, scopedObject, scopedCtx), scopedCtx);
             }
         }
+        return true;
     }
 
     private void buffer(Statement statement, Resource context) {
@@ -116,8 +112,11 @@ final class RepositoryImportModel extends AbstractModel {
     }
 
     private Resource scope(Resource resource) {
-        return resource instanceof BNode blank
-                ? factory.createBNode(blankNodePrefix + blank.getID()) : resource;
+        return resource instanceof BNode blank ? scopeBlankNode(blank) : resource;
+    }
+
+    private BNode scopeBlankNode(BNode blank) {
+        return scopedBlankNodes.computeIfAbsent(blank.getID(), id -> factory.createBNode(blankNodePrefix + id));
     }
 
     @Override

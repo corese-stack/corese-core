@@ -16,6 +16,8 @@ public final class SimpleIRI extends AbstractIRI {
     /**
      * Creates an IRI from its complete string representation.
      *
+     * Namespace, local name and hash are computed on demand.
+     *
      * @param fullIRI the full IRI string
      * @throws IncorrectFormatException if fullIRI does not form a correct IRI
      */
