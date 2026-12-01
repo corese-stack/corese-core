@@ -98,7 +98,7 @@ final class PredicateStatisticsEstimator {
             // Hit the subject limit — extrapolate from the sample.
             final double ratio = (double) totalCount / Math.max(1, sampled);
             final long estimated = Math.round(subjects.size() * ratio);
-            return Math.min(totalCount, Math.max(subjects.size(), estimated));
+            return Math.clamp(estimated, subjects.size(), totalCount);
         }
     }
 }

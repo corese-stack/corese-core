@@ -1,6 +1,7 @@
 package fr.inria.corese.core.next.query.impl.engine.pattern;
 
 import fr.inria.corese.core.next.query.impl.engine.model.Edge;
+import fr.inria.corese.core.next.query.impl.engine.model.ExpType.Type;
 import fr.inria.corese.core.next.query.impl.engine.model.Expr;
 import fr.inria.corese.core.next.query.impl.engine.model.ExprType;
 import fr.inria.corese.core.next.query.impl.engine.model.Filter;
@@ -24,24 +25,19 @@ public final class ExpPatternScope {
      */
     public static void getNodes(Exp exp, ExpNodeCollector h) {
         switch (exp.type()) {
-            case FILTER -> {
-                if (h.isExist()) {
+            case Type type when type == Type.FILTER && h.isExist() ->
                     getExistNodes(exp.getFilter().getExp(), h, h.getExistNodeList());
-                }
-            }
             case NODE, ACCEPT -> h.add(exp.getNode());
             case EDGE -> collectEdgeNodes(exp, h);
-            case VALUES -> {
-                if (exp.getNodeList() != null) {
-                    for (Node varNode : exp.getNodeList()) {
-                        h.add(varNode);
-                    }
+            case Type type when type == Type.VALUES && exp.getNodeList() != null -> {
+                for (Node varNode : exp.getNodeList()) {
+                    h.add(varNode);
                 }
             }
-            case MINUS -> {
-                if (exp.first() != null) {
+            case Type type when type == Type.MINUS && exp.first() != null ->
                     getNodes(exp.first(), h);
-                }
+            case FILTER, VALUES, MINUS -> {
+                // The guards above handle the cases that contribute nodes.
             }
             case OPTIONAL -> collectOptionalNodes(exp, h);
             case GRAPH -> {

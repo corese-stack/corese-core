@@ -22,6 +22,8 @@ import java.util.Set;
  */
 public abstract class AbstractSemanticValidationRule implements SemanticValidationRule {
 
+    private static final String USED_IN = " used in ";
+
     private final VariableScopeAnalyzer variableScopeAnalyzer = new VariableScopeAnalyzer();
 
     protected abstract String getDiagnosticSource();
@@ -114,7 +116,7 @@ public abstract class AbstractSemanticValidationRule implements SemanticValidati
         return new QueryDiagnostic(
                 QueryDiagnostic.Kind.SEMANTIC_ERROR,
                 QueryDiagnostic.Severity.ERROR,
-                "Variable ?" + variableName + " used in " + clause + " is not visible in WHERE clause",
+                "Variable ?" + variableName + USED_IN + clause + " is not visible in WHERE clause",
                 -1,
                 -1,
                 "?" + variableName,
@@ -129,7 +131,7 @@ public abstract class AbstractSemanticValidationRule implements SemanticValidati
         return new QueryDiagnostic(
                 QueryDiagnostic.Kind.SEMANTIC_ERROR,
                 QueryDiagnostic.Severity.ERROR,
-                variableName + " used in " + clause + " should be resolvable to a " + expectedType,
+                variableName + USED_IN + clause + " should be resolvable to a " + expectedType,
                 -1,
                 -1,
                 variableName,
@@ -140,7 +142,7 @@ public abstract class AbstractSemanticValidationRule implements SemanticValidati
         return new QueryDiagnostic(
                 QueryDiagnostic.Kind.SEMANTIC_ERROR,
                 QueryDiagnostic.Severity.WARNING,
-                expressionName + " used in " + clause + " is evaluated via EBV coercion; consider an explicit boolean comparison",
+                expressionName + USED_IN + clause + " is evaluated via EBV coercion; consider an explicit boolean comparison",
                 line,
                 column,
                 expressionName,

@@ -229,31 +229,29 @@ public class SemanticValidationUtils {
         visitor.accept(termAst);
 
         switch (termAst) {
-            case ExistsAst ignored -> {}
-            case NotExistsAst ignored -> {}
             case UnaryConstraintAst unary -> visitExpressionTerms(unary.argument(), visitor);
             case BinaryConstraintAst binary -> {
                 visitExpressionTerms(binary.getLeftArgument(), visitor);
                 visitExpressionTerms(binary.getRightArgument(), visitor);
             }
             case UnlimitedArgumentsFunctionAst function -> visitExpressionArguments(function.arguments(), visitor);
-            case FunctionCallAst function -> {
-                visitExpressionTerms(function.functionName(), visitor);
-                visitExpressionArguments(function.arguments(), visitor);
+            case FunctionCallAst(var functionName, var arguments) -> {
+                visitExpressionTerms(functionName, visitor);
+                visitExpressionArguments(arguments, visitor);
             }
-            case IfAst conditional -> {
-                visitExpressionTerms(conditional.condition(), visitor);
-                visitExpressionTerms(conditional.thenExpr(), visitor);
-                visitExpressionTerms(conditional.elseExpr(), visitor);
+            case IfAst(var condition, var thenExpr, var elseExpr) -> {
+                visitExpressionTerms(condition, visitor);
+                visitExpressionTerms(thenExpr, visitor);
+                visitExpressionTerms(elseExpr, visitor);
             }
             case AggregateAst aggregate -> visitExpressionTerms(aggregate.expression(), visitor);
-            case InAst in -> {
-                visitExpressionTerms(in.left(), visitor);
-                visitExpressionArguments(in.candidates(), visitor);
+            case InAst(var left, var candidates) -> {
+                visitExpressionTerms(left, visitor);
+                visitExpressionArguments(candidates, visitor);
             }
-            case NotInAst notIn -> {
-                visitExpressionTerms(notIn.left(), visitor);
-                visitExpressionArguments(notIn.candidates(), visitor);
+            case NotInAst(var left, var candidates) -> {
+                visitExpressionTerms(left, visitor);
+                visitExpressionArguments(candidates, visitor);
             }
             case SubstrAst substr -> {
                 visitExpressionTerms(substr.getString(), visitor);
@@ -272,6 +270,12 @@ public class SemanticValidationUtils {
                 visitExpressionTerms(regex.getFlags(), visitor);
             }
             case BnodeAst bnode -> visitExpressionTerms(bnode.getLabel(), visitor);
+            case ExistsAst ignored -> {
+                // The embedded graph pattern is visited separately.
+            }
+            case NotExistsAst ignored -> {
+                // The embedded graph pattern is visited separately.
+            }
             default -> {
                 // Leaf terms and zero-argument expressions
             }
@@ -389,30 +393,7 @@ public class SemanticValidationUtils {
 
     private static ValueType valueType(TermAst termAst) {
         if (termAst instanceof LiteralAst literal) {
-            String datatype = literal.datatype();
-            if (literal.lang() != null) {
-                return ValueType.STRING;
-            }
-            if (datatype == null) {
-                return ValueType.STRING;
-            }
-            if (isNumericDatatype(datatype)) {
-                return ValueType.NUMERIC;
-            }
-            if (matchesDatatype(datatype, BOOLEAN_DATATYPE, "boolean")) {
-                return ValueType.BOOLEAN;
-            }
-            if (STRING_DATATYPE.contains(datatype) || matchesDatatype(datatype, XSD.xsdString.getIRI().stringValue(), "string")) {
-                return ValueType.STRING;
-            }
-            if (matchesDatatype(datatype, XSD.xsdDateTime.getIRI().stringValue(), "dateTime")
-                    || matchesDatatype(datatype, XSD.xsdDate.getIRI().stringValue(), "date")) {
-                return ValueType.DATETIME;
-            }
-            if (matchesDatatype(datatype, XSD.xsdDayTimeDuration.getIRI().stringValue(), "dayTimeDuration")) {
-                return ValueType.DURATION;
-            }
-            return null;
+            return literalValueType(literal);
         }
         if (termAst instanceof NumericExpressionAst) {
             return ValueType.NUMERIC;
@@ -436,6 +417,33 @@ public class SemanticValidationUtils {
             ValueType thenType = valueType(ifAst.thenExpr());
             ValueType elseType = valueType(ifAst.elseExpr());
             return thenType == elseType ? thenType : null;
+        }
+        return null;
+    }
+
+    private static ValueType literalValueType(LiteralAst literal) {
+        String datatype = literal.datatype();
+        if (literal.lang() != null) {
+            return ValueType.STRING;
+        }
+        if (datatype == null) {
+            return ValueType.STRING;
+        }
+        if (isNumericDatatype(datatype)) {
+            return ValueType.NUMERIC;
+        }
+        if (matchesDatatype(datatype, BOOLEAN_DATATYPE, "boolean")) {
+            return ValueType.BOOLEAN;
+        }
+        if (STRING_DATATYPE.contains(datatype) || matchesDatatype(datatype, XSD.xsdString.getIRI().stringValue(), "string")) {
+            return ValueType.STRING;
+        }
+        if (matchesDatatype(datatype, XSD.xsdDateTime.getIRI().stringValue(), "dateTime")
+                || matchesDatatype(datatype, XSD.xsdDate.getIRI().stringValue(), "date")) {
+            return ValueType.DATETIME;
+        }
+        if (matchesDatatype(datatype, XSD.xsdDayTimeDuration.getIRI().stringValue(), "dayTimeDuration")) {
+            return ValueType.DURATION;
         }
         return null;
     }

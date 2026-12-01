@@ -48,6 +48,19 @@ class TermKeyTest {
         assertEquals("B", map.get(new TermKey(new SimpleIRI("urn:BB"))));
     }
 
+    @Test
+    void queryStringContributesToIriKeyIdentity() {
+        String document = "http://example.org/0114.xhtml";
+        String query = "?foo=bar../baz";
+        var documentKey = new TermKey(new SimpleIRI(document));
+        var queryKey = new TermKey(new SimpleIRI(document + query));
+        var explicitSplitKey = new TermKey(new SimpleIRI(document, query));
+
+        assertNotEquals(documentKey, queryKey);
+        assertEquals(queryKey, explicitSplitKey);
+        assertEquals(explicitSplitKey.hashCode(), queryKey.hashCode());
+    }
+
     @Test void literalDatatypeViewsShareKeysWhileLexicalFormsRemainDistinct() {
         var datatypeA = new SimpleIRI("urn:", "datatype:item");
         var datatypeB = new SimpleIRI("urn:datatype:", "item");
