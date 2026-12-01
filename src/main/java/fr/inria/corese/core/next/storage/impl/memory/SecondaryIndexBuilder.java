@@ -25,8 +25,11 @@ final class SecondaryIndexBuilder {
      * @return the completed POS and OSP permutations
      */
     static Result build(final TripleIndex source) {
+        // OSP roots = distinct objects ≈ source.size() / 2; pre-size to avoid ~17 rehashes.
+        // POS roots = distinct predicates ≈ sqrt(source.size()); default size 8 is enough.
+        final int ospRootHint = (int) Math.min(1 << 20, Math.max(8, source.size() / 2));
         final TripleIndex pos = new TripleIndex(TripleIndex.Order.POS);
-        final TripleIndex osp = new TripleIndex(TripleIndex.Order.OSP);
+        final TripleIndex osp = new TripleIndex(TripleIndex.Order.OSP, ospRootHint);
         source.visitEntries((subject, predicate, object, statement) -> {
             pos.add(statement, subject, predicate, object, source);
             osp.add(statement, subject, predicate, object, source);

@@ -42,5 +42,18 @@ public abstract class CoreseException extends RuntimeException {
     protected CoreseException(String msg, Throwable t) {
         super(msg, t);
     }
+
+    /**
+     * Constructor for CoreseException with stack-trace capture control.
+     * Pass {@code false} for {@code writableStackTrace} in hot lenient-parsing paths
+     * where exceptions are thrown and caught for every invalid input line: skipping
+     * the stack-walk makes exception creation O(1) instead of O(call-stack depth).
+     *
+     * @param msg               the detail message
+     * @param writableStackTrace {@code false} to suppress stack-trace capture
+     */
+    protected CoreseException(String msg, boolean writableStackTrace) {
+        super(msg, null, true, writableStackTrace);
+    }
 }
 

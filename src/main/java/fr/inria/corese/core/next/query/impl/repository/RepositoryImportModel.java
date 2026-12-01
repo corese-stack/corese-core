@@ -9,15 +9,19 @@ import fr.inria.corese.core.next.data.api.term.IRI;
 import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.api.term.Value;
 import fr.inria.corese.core.next.data.spi.model.AbstractModel;
+import fr.inria.corese.core.next.storage.api.operations.MutationOperations;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * Parser-local model view that scopes source blank nodes and redirects writes to
- * optional target contexts. No statement collection or blank-node dictionary is
- * retained. Reads and namespace operations delegate to the live backing model.
+ * optional target contexts. Writes are buffered for batch publication.
+ * Reads and namespace operations delegate to the live backing model.
  * Instances are confined to the thread and lifetime of one import.
  */
 @SuppressWarnings("java:S2160") // Inherit RDF set equality; adapter configuration is not part of statement equality.
@@ -26,37 +30,89 @@ final class RepositoryImportModel extends AbstractModel {
     private final ValueFactory factory;
     private final Resource[] contexts;
     private final String blankNodePrefix;
+    private final MutationOperations bulkSink;
+    private final List<Statement> buffer = new ArrayList<>();
+    private final Set<Resource> bufferedGraphs = new HashSet<>();
+    private final int flushThreshold;
+
+    /** Maximum statements buffered before an intermediate flush to bound heap usage. */
+    static final int FLUSH_THRESHOLD = 5_000_000;
+    /**
+     * Maximum distinct named graphs accumulated in the buffer before an intermediate flush.
+     * Files with many unique graph labels (e.g. N-Quads with per-triple provenance) create
+     * one StagedPartition per graph in addAll(), each with its own TripleIndex. Beyond this
+     * limit the heap pressure and GC overhead outweigh batching gains.
+     */
+    private static final int GRAPH_FLUSH_THRESHOLD = 50_000;
 
     /**
-     * Creates a view for one import.
+     * Creates a batch-buffering view for one import. Statements are accumulated in
+     * memory and flushed periodically when a batch reaches its threshold
+     * and once more at the end via {@link #flush()}, bounding heap usage while
+     * replacing per-triple {@code synchronized} and atomic overhead with batched
+     * lock acquisitions and index builds.
      *
-     * @param target live model over the importing connection's storage
-     * @param factory RDF value factory
+     * @param target   live model over the importing connection's storage
+     * @param factory  RDF value factory
      * @param contexts non-null target contexts; empty preserves document contexts
+     * @param bulkSink storage mutation endpoint for each intermediate batch publish
+     * @param flushThreshold maximum statements per batch
      */
-    RepositoryImportModel(Model target, ValueFactory factory, Resource[] contexts) {
+    RepositoryImportModel(Model target, ValueFactory factory, Resource[] contexts, MutationOperations bulkSink,
+            int flushThreshold) {
         this.target = target;
         this.factory = factory;
         this.contexts = contexts.clone();
         String scope = factory.createBNode().getID();
         this.blankNodePrefix = scope.length() + "-" + scope + "-";
+        this.bulkSink = bulkSink;
+        this.flushThreshold = flushThreshold;
+    }
+
+    /**
+     * Flushes the statement buffer to storage via a single atomic batch insert.
+     */
+    void flush() {
+        if (!buffer.isEmpty()) {
+            bulkSink.addAll(buffer);
+            buffer.clear();
+            bufferedGraphs.clear();
+        }
     }
 
     @Override
     public boolean add(Resource subject, IRI predicate, Value object, Resource... sourceContexts) {
         Resource scopedSubject = scope(subject);
         Value scopedObject = object instanceof BNode blank ? scope(blank) : object;
+        bufferStatements(scopedSubject, predicate, scopedObject, sourceContexts);
+        return true;
+    }
+
+    private void bufferStatements(Resource scopedSubject, IRI predicate, Value scopedObject,
+            Resource[] sourceContexts) {
+        // Batch path: accumulate scoped statements; deduplication happens in addAll().
         if (contexts.length != 0) {
-            return target.add(scopedSubject, predicate, scopedObject, contexts);
+            for (Resource ctx : contexts) {
+                buffer(factory.createStatement(scopedSubject, predicate, scopedObject, ctx), ctx);
+            }
+        } else if (sourceContexts == null || sourceContexts.length == 0) {
+            buffer(factory.createStatement(scopedSubject, predicate, scopedObject), null);
+        } else {
+            for (Resource ctx : sourceContexts) {
+                Resource scopedCtx = scope(ctx);
+                buffer(factory.createStatement(scopedSubject, predicate, scopedObject, scopedCtx), scopedCtx);
+            }
         }
-        if (sourceContexts == null || sourceContexts.length == 0) {
-            return target.add(scopedSubject, predicate, scopedObject);
+    }
+
+    private void buffer(Statement statement, Resource context) {
+        buffer.add(statement);
+        if (context != null) {
+            bufferedGraphs.add(context);
         }
-        boolean changed = false;
-        for (Resource context : sourceContexts) {
-            changed |= target.add(scopedSubject, predicate, scopedObject, scope(context));
+        if (buffer.size() >= flushThreshold || bufferedGraphs.size() >= GRAPH_FLUSH_THRESHOLD) {
+            flush();
         }
-        return changed;
     }
 
     private Resource scope(Resource resource) {

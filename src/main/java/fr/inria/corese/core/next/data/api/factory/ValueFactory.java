@@ -24,6 +24,16 @@ public interface ValueFactory {
 	IRI createIRI(String iri);
 
 	/**
+	 * Create an IRI from a pre-validated string, skipping redundant format validation.
+	 * For use only by components (e.g. parsers) that have already validated the IRI.
+	 * @param iri Pre-validated IRI string
+	 * @return IRI
+	 */
+	default IRI createTrustedIRI(String iri) {
+		return createIRI(iri);
+	}
+
+	/**
 	 * Create an IRI from a namespace and a local name.
 	 * @param namespace Namespace
 	 * @param localName Local name

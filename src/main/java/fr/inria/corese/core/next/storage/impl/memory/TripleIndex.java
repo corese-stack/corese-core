@@ -8,10 +8,8 @@ import fr.inria.corese.core.next.storage.api.model.PredicateStatistics;
 import fr.inria.corese.core.next.storage.api.model.StatementPattern;
 
 import java.util.Collection;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
@@ -138,13 +136,27 @@ final class TripleIndex {
     }
 
     /**
+     * Creates an empty permutation with a pre-sized root table to reduce rehashing during bulk load.
+     *
+     * @param order    SPO, POS or OSP component order
+     * @param rootHint expected number of distinct first-role terms (subjects for SPO)
+     */
+    TripleIndex(final Order order, final int rootHint) {
+        this.order = order;
+        roots = new DenseTermTable<>(rootHint);
+    }
+
+    /**
      * Creates a private SPO index with a bounded initial canonicalization reservation.
      *
      * @param expectedTerms bounded expected number of distinct staged terms
      * @return an unpublished SPO index
      */
     static TripleIndex forStaging(final int expectedTerms) {
-        final TripleIndex index = new TripleIndex(Order.SPO);
+        // expectedTerms ≈ 3 × triples (S+P+O roles); subjects are ~1/3 of that.
+        // Pre-size the root DenseTermTable to avoid ~20 rehashes for large batches.
+        final int rootHint = Math.clamp(expectedTerms / 3, 8, 50_000);
+        final TripleIndex index = new TripleIndex(Order.SPO, rootHint);
         if (expectedTerms > 0) {
             index.stagingTerms = new StagingTerms(expectedTerms);
         }
@@ -217,7 +229,7 @@ final class TripleIndex {
      * @param value non-null RDF value or entry value
      * @return an existing canonical key, or a newly captured immutable key
      */
-    private TermKey canonicalKey(final Value value) {
+    TermKey canonicalKey(final Value value) {
         final int hash = TermKey.structuralHash(value);
         TermKey key = stagingTerms == null ? null : stagingTerms.find(value, hash);
         if (key == null) {
@@ -236,6 +248,30 @@ final class TripleIndex {
     TermKey existingKey(final Value value, final int hash) {
         final Branch branch = ((DenseTermTable<Branch>) roots).get(value, hash);
         return branch == null ? null : branch.key;
+    }
+
+    /**
+     * Pre-seeds the staging dictionary from this SPO index and an external OSP source, before the first
+     * {@link #add(Statement, Resource)} call in an incremental merge.
+     *
+     * Uses SPO roots and branches for subjects and predicates, and OSP roots for objects.
+     * This preserves canonical key identity across permutations, including objects whose keys
+     * are omitted in singleton SPO entries. The traversal visits one entry per distinct
+     * subject, subject/predicate pair, and object.
+     *
+     * @param ospSource completed OSP index whose root keys are the canonical keys for all object values
+     * @throws IllegalStateException if staging is already initialised or this is not an SPO index
+     */
+    void initStaging(final TripleIndex ospSource) {
+        if (order != Order.SPO || stagingTerms != null) {
+            throw new IllegalStateException("initStaging requires a fresh SPO copy");
+        }
+        stagingTerms = new StagingTerms();
+        // Pass 1: seed canonical subject keys from SPO roots.
+        roots.forEach((first, branch) -> stagingTerms.putIfAbsent(first, first));
+        // Pass 2: seed canonical predicate keys from SPO branch keys.
+        roots.values().forEach(branch -> branch.forEach((second, entry) -> stagingTerms.putIfAbsent(second, second)));
+        ospSource.roots.forEach((ospKey, ospBranch) -> stagingTerms.putIfAbsent(ospKey, ospKey));
     }
 
     /** Releases the batch-only dictionary before this index becomes visible to readers. */

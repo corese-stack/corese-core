@@ -56,6 +56,11 @@ public class NativeValueFactory implements ValueFactory {
     }
 
     @Override
+    public IRI createTrustedIRI(String iri) {
+        return SimpleIRI.createTrusted(iri);
+    }
+
+    @Override
     public IRI createIRI(String namespace, String localName) {
         return new SimpleIRI(namespace, localName);
     }

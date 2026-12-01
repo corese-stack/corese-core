@@ -74,6 +74,10 @@ class NTriplesParserTest {
                 default -> mock(IRI.class);
             };
         });
+        // createTrustedIRI is a default interface method; Mockito does not call default methods
+        // on mocks automatically, so we stub it explicitly to delegate to the stubbed createIRI.
+        lenient().when(mockValueFactory.createTrustedIRI(anyString())).thenAnswer(invocation ->
+                mockValueFactory.createIRI(invocation.getArgument(0)));
 
         lenient().when(mockValueFactory.createBNode(anyString())).thenAnswer(invocation -> {
             String label = invocation.getArgument(0);
@@ -240,5 +244,16 @@ class NTriplesParserTest {
     void testParseRejectsInvalidScheme() {
         String ntriple = "<:invalidScheme> <http://example.org/p> <http://example.org/o> .";
         assertThrows(ParsingException.class, () -> parser.parse(new StringReader(ntriple)));
+    }
+
+    @Test
+    @DisplayName("Rejects unpaired surrogates in IRIs, literals, and comments")
+    void testRejectsUnpairedSurrogates() {
+        String malformed = String.valueOf((char) 0xDC00);
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader(
+                "<http://example.org/" + malformed + "> <http://example.org/p> <http://example.org/o> .")));
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader(
+                "<http://example.org/s> <http://example.org/p> \"" + malformed + "\" .")));
+        assertThrows(ParsingException.class, () -> parser.parse(new StringReader("#" + malformed)));
     }
 }

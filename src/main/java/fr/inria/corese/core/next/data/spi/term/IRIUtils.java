@@ -2,7 +2,6 @@ package fr.inria.corese.core.next.data.spi.term;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -23,30 +22,13 @@ public final class IRIUtils {
     private static final String HASH = "#";
     private static final String FILE_PROTOCOL_SIMPLE = "file:/";
     private static final String FILE_PROTOCOL = "file://";
-    private static final String FILE_PROTOCOL_TRIPLE_SLASH = "file:///";
-    private static final String PROTOCOL_GROUP = "protocol";
-    private static final String ROOT_NAMESPACE_GROUP = "rootnamespace";
-    private static final String PATH_GROUP = "path";
-    private static final String FINAL_PATH_GROUP = "finalPath";
-    private static final String ANCHOR_GROUP = "anchor";
-    private static final String FRAGMENT_GROUP = "fragment";
+    /** Maximum IRI length in UTF-16 code units. */
+    public static final int MAX_IRI_LENGTH = 2048;
 
-    // Example 1 : http://webisa.webdatacommons.org/data/sparql?query=q#line1
-    private static final Pattern IRI_PATTERN = Pattern.compile("^(?<rootnamespace>" + // http://webisa.webdatacommons.org
-                "(?<protocol>[\\w\\-]+):" + // http:
-                "(?<dblSlashes>\\/\\/)?" + // //
-                "(?<domain>([\\w\\[\\]\\-_:@]+\\.)*[\\w\\-_:]*)" + // webisa.webdatacommons.org
-            ")" +
-            "(?<path>\\/([\\w\\-\\._\\:]+\\/)*)*" + // /data/
-            "(?<finalPath>[\\w&<>;\\-\\._\\:\\\"\\\']+)?" + // sparql
-            "(?<query>\\?[\\w\\-\\\"\\\'_\\:\\?\\=]+)?" + // ?query=q
-            "(?<anchor>\\#)?" + // #
-            "(?<fragment>[\\w\\-\\\"\\\'_\\:\\?\\=]+)?" + // line1
-            "$"
-    );
+    private static final String FILE_PROTOCOL_TRIPLE_SLASH = "file:///";
+
     private static final Pattern ABSOLUTE_IRI_PATTERN = Pattern.compile("^[\\w\\-]+:\\S*$");
     private static final Pattern STANDARD_IRI_PATTERN = Pattern.compile("^(([^:/?# \\t\\r\\n]+):)(\\/\\/([^/?# \\t\\r\\n]*))?([^?# \\t\\r\\n]*)(\\?([^# \\t\\r\\n]*))?(#(.*))?");
-    private static final int MAX_IRI_LENGTH = 2048;
     private static final int MAX_CONSECUTIVE_SUSPICIOUS_REPEATS = 10;
 
 
@@ -57,76 +39,70 @@ public final class IRIUtils {
     }
 
     /**
-     * Guesses the namespace of an IRI using a regex pattern.
-     *
-     * @param iri The IRI string to be processed.
-     * @return the guessed namespace of the IRI or an empty string if no match is found.
+     * Guesses the namespace of an IRI from its fragment delimiter or path.
+     * An absolute IRI without either delimiter is its own namespace.
      */
     public static String guessNamespace(String iri) {
+        int split = splitPosition(iri);
+        if (split >= 0) {
+            return namespaceAt(iri, split);
+        }
         if (isInvalidInput(iri)) {
-            return "";
+            return EMPTY_STRING;
         }
-        try {
-            Matcher matcher = IRI_PATTERN.matcher(iri);
-            if (!matcher.matches()) {
-                if (iri.endsWith(SLASH) || iri.endsWith(HASH)) {
-                    return iri;
-                } else if (iri.contains("#")) {
-                    return iri.substring(0, iri.lastIndexOf("#") + 1);
-                } else {
-                    return iri;
-                }
-            } else {
-                // This is a blank node
-                if (matcher.group(PROTOCOL_GROUP) != null && matcher.group(PROTOCOL_GROUP).equals("_")) {
-                    return "";
-                }
-
-                StringBuilder namespace = new StringBuilder();
-                namespace.append(matcher.group(ROOT_NAMESPACE_GROUP));
-                if (matcher.group(PATH_GROUP) != null) {
-                    namespace.append(matcher.group(PATH_GROUP));
-                }
-                if (matcher.group(ANCHOR_GROUP) != null) {
-                    if (matcher.group(FINAL_PATH_GROUP) != null) {
-                        namespace.append(matcher.group(FINAL_PATH_GROUP));
-                    }
-                    namespace.append(matcher.group(ANCHOR_GROUP));
-                }
-
-                return namespace.toString();
-            }
-        } catch (IllegalStateException e) {
-            return "";
-        }
+        int colon = iri.indexOf(':');
+        return colon > 0 && isValidScheme(iri.substring(0, colon)) ? iri : EMPTY_STRING;
     }
 
     /**
-     * Guesses the local name of an IRI using a regex pattern.
-     *
-     * @param iri The IRI string to be processed.
-     * @return the guessed local name of the IRI or an empty string if no match is found.
+     * Guesses the local name from the fragment or the last path segment.
      */
     public static String guessLocalName(String iri) {
+        int split = splitPosition(iri);
+        return split >= 0 ? localNameAt(iri, split) : EMPTY_STRING;
+    }
+
+    /**
+     * Returns the index of the last fragment delimiter, otherwise the last slash
+     * before the query, excluding the two slashes introducing an authority.
+     * Returns -1 if there is no split or the input is invalid.
+     */
+    public static int splitPosition(String iri) {
         if (isInvalidInput(iri)) {
-            return "";
+            return -1;
         }
-        try {
-            Matcher matcher = IRI_PATTERN.matcher(iri);
-            if (!matcher.matches()) {
-                return iri;
-            } else {
-                if (matcher.group(ANCHOR_GROUP) != null) {
-                    return matcher.group(FRAGMENT_GROUP) != null ? matcher.group(FRAGMENT_GROUP) : "";
-                } else if (matcher.group(FINAL_PATH_GROUP) != null) { // If the IRI has no fragment but does not end with a slash
-                    return matcher.group(FINAL_PATH_GROUP);
-                } else { // If the URI ends with a slash
-                    return "";
-                }
+        int hash = iri.lastIndexOf('#');
+        if (hash >= 0) {
+            return hash;
+        }
+        int query = iri.indexOf('?');
+        int slash = iri.lastIndexOf('/', query >= 0 ? query - 1 : iri.length() - 1);
+        int colon = iri.indexOf(':');
+        if (colon >= 0 && slash == colon + 2 && iri.startsWith(DOUBLE_SLASH, colon + 1)) {
+            return -1;
+        }
+        return slash;
+    }
+
+    static String namespaceAt(String iri, int split) {
+        if (split < 0) {
+            return iri;
+        }
+        if (iri.charAt(split) == '#') {
+            int query = iri.indexOf('?');
+            if (query >= 0 && query < split) {
+                return iri.substring(0, query) + HASH;
             }
-        } catch (IllegalStateException e) {
-            return "";
         }
+        return iri.substring(0, split + 1);
+    }
+
+    static String localNameAt(String iri, int split) {
+        if (split < 0) {
+            return EMPTY_STRING;
+        }
+        int query = iri.charAt(split) == '/' ? iri.indexOf('?', split + 1) : -1;
+        return iri.substring(split + 1, query >= 0 ? query : iri.length());
     }
 
     /**
@@ -144,6 +120,10 @@ public final class IRIUtils {
 
     /**
      * Checks if the given string is a valid IRI using a regex pattern extracted from the W3C standards.
+     * Uses only the STANDARD_IRI_PATTERN check (RFC 3987 compatible) without constructing a
+     * {@code java.net.URI} object, which would reject valid IRIs containing characters such as
+     * {@code (}, {@code )}, or non-ASCII code points that are legal in RFC 3987 but not RFC 3986.
+     *
      * @param iriString The string to be checked.
      * @return true if the string is a valid IRI, false otherwise.
      */
@@ -151,15 +131,7 @@ public final class IRIUtils {
         if (!isValidInput(iriString)) {
             return false;
         }
-        try {
-            Matcher matcher = STANDARD_IRI_PATTERN.matcher(iriString);
-            if (matcher.matches()) {
-                return isValidURI(iriString);
-            }
-            return false;
-        } catch (Exception e) {
-            return false;
-        }
+        return STANDARD_IRI_PATTERN.matcher(iriString).matches();
     }
 
     /**
@@ -200,19 +172,6 @@ public final class IRIUtils {
 
     private static boolean isSuspiciousChar(char c) {
         return c == '.' || c == '-' || c == '_' || c == ':';
-    }
-
-    /**
-     * Additional validation using Java's URI class.
-     */
-    private static boolean isValidURI(String uriString) {
-        try {
-            URI uri = new URI(uriString);
-            return uri.getScheme() != null && !uri.getScheme().isEmpty();
-        } catch (URISyntaxException e) {
-            int colonIndex = uriString.indexOf(':');
-            return colonIndex > 0 && !uriString.contains(" ") && !uriString.contains("\t") && !uriString.contains("\n") && !uriString.contains("\r");
-        }
     }
 
     /**

@@ -19,6 +19,8 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.io.OutputStream;
 import java.io.Writer;
+import fr.inria.corese.core.next.data.api.io.option.RDFParsingOptions;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -120,6 +122,25 @@ public interface RepositoryConnection extends AutoCloseable {
         } catch (IOException failure) {
             throw new RepositoryException("Could not read RDF from " + source, failure);
         }
+    }
+
+    /**
+     * Loads a file with an explicit format and parsing options.
+     * The default implementation uses the existing format-specific loader with its default options.
+     * Context and transaction semantics are those of
+     * {@link #load(Reader, RDFFormat, String, Resource...)}.
+     *
+     * @param source   RDF file, opened and closed by this method
+     * @param format   explicit format, independent of the file extension
+     * @param options  format-specific parsing options (e.g. lenient IRI validation)
+     * @param contexts target graphs, or none to preserve source contexts
+     * @throws NullPointerException if any argument is {@code null}
+     * @throws RepositoryException if the file cannot be read
+     * @throws fr.inria.corese.core.next.data.api.exception.ParsingException if parsing fails
+     */
+    default void load(Path source, RDFFormat format, RDFParsingOptions options, Resource... contexts) {
+        Objects.requireNonNull(options, "options");
+        load(source, format, contexts);
     }
 
     /**
