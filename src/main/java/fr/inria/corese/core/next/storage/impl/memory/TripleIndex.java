@@ -202,13 +202,13 @@ final class TripleIndex {
             }));
             roots.values().forEach(branch -> branch.forEach((second, entry) -> {
                 if (!(entry instanceof Leaf)) {
-                    stagedKey(order.third((Statement) entry));
+                    internStagedKey(order.third((Statement) entry));
                 }
             }));
         }
-        final TermKey subject = stagedKey(s.getSubject());
-        final TermKey predicate = stagedKey(s.getPredicate());
-        final TermKey object = stagedKey(s.getObject());
+        final TermKey subject = internStagedKey(s.getSubject());
+        final TermKey predicate = internStagedKey(s.getPredicate());
+        final TermKey object = internStagedKey(s.getObject());
         return add(StatementCapture.sharedStatement(s, subject, predicate, object, context), subject, predicate,
                 object);
     }
@@ -216,10 +216,12 @@ final class TripleIndex {
     /**
      * Interns a captured RDF value in the batch-private dictionary.
      *
-     * @param value non-null RDF value or entry value
-     * @return the staging dictionary-owned canonical key
+     * The staging dictionary must already be initialized.
+     *
+     * @param value non-null captured RDF value
+     * @return the canonical key for the value in this batch
      */
-    private TermKey stagedKey(final Value value) {
+    TermKey internStagedKey(final Value value) {
         return stagingTerms.intern(value);
     }
 
@@ -251,27 +253,21 @@ final class TripleIndex {
     }
 
     /**
-     * Pre-seeds the staging dictionary from this SPO index and an external OSP source, before the first
-     * {@link #add(Statement, Resource)} call in an incremental merge.
+     * Seeds the SPO copy's staging dictionary from all three role roots. Each RDF term has a root in at
+     * least one permutation, including terms whose third keys are omitted from singleton entries.
      *
-     * Uses SPO roots and branches for subjects and predicates, and OSP roots for objects.
-     * This preserves canonical key identity across permutations, including objects whose keys
-     * are omitted in singleton SPO entries. The traversal visits one entry per distinct
-     * subject, subject/predicate pair, and object.
-     *
-     * @param ospSource completed OSP index whose root keys are the canonical keys for all object values
-     * @throws IllegalStateException if staging is already initialised or this is not an SPO index
+     * @param posSource existing POS index providing canonical predicate keys
+     * @param ospSource existing OSP index providing canonical object keys
+     * @throws IllegalStateException if staging is already initialized or this is not an SPO index
      */
-    void initStaging(final TripleIndex ospSource) {
+    void seedStagingFromRoots(final TripleIndex posSource, final TripleIndex ospSource) {
         if (order != Order.SPO || stagingTerms != null) {
-            throw new IllegalStateException("initStaging requires a fresh SPO copy");
+            throw new IllegalStateException("Root seeding requires an SPO copy without a staging dictionary");
         }
         stagingTerms = new StagingTerms();
-        // Pass 1: seed canonical subject keys from SPO roots.
-        roots.forEach((first, branch) -> stagingTerms.putIfAbsent(first, first));
-        // Pass 2: seed canonical predicate keys from SPO branch keys.
-        roots.values().forEach(branch -> branch.forEach((second, entry) -> stagingTerms.putIfAbsent(second, second)));
-        ospSource.roots.forEach((ospKey, ospBranch) -> stagingTerms.putIfAbsent(ospKey, ospKey));
+        roots.forEach((key, branch) -> stagingTerms.putIfAbsent(key, key));
+        posSource.roots.forEach((key, branch) -> stagingTerms.putIfAbsent(key, key));
+        ospSource.roots.forEach((key, branch) -> stagingTerms.putIfAbsent(key, key));
     }
 
     /** Releases the batch-only dictionary before this index becomes visible to readers. */

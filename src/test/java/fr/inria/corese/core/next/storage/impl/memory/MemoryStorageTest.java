@@ -109,6 +109,32 @@ class MemoryStorageTest {
         store.closeSession();
     }
 
+    @Test void stagedMergeSharesCanonicalStatementAcrossIndexes() {
+        var store = store();
+        try {
+            Statement original = Values.factory().createStatement(S, P, O, G);
+            Statement incoming = Values.factory().createStatement(new SimpleIRI(S.stringValue()),
+                    new SimpleIRI(P.stringValue()), new SimpleIRI("urn:new-object"), new SimpleIRI(G.stringValue()));
+            assertTrue(store.add(original));
+            assertEquals(1, store.addAll(List.of(incoming, original)));
+            assertEquals(0, store.addAll(List.of(incoming)));
+
+            Value object = incoming.getObject();
+            Statement spo = store.find(StatementPattern.of(S, P, null, G))
+                    .filter(incoming::equals).toList().getFirst();
+            Statement pos = store.find(StatementPattern.of(null, P, object, G)).toList().getFirst();
+            Statement osp = store.find(StatementPattern.of(S, null, object, G)).toList().getFirst();
+            assertSame(spo, pos);
+            assertSame(spo, osp);
+            assertSame(S, spo.getSubject());
+            assertSame(P, spo.getPredicate());
+            assertSame(G, spo.getContext());
+            MemoryStorageAssertions.verify(store);
+        } finally {
+            store.closeSession();
+        }
+    }
+
     @Test void pluginIsExplicitAndDefaultRemainsMemory() {
         try (var indexed = Storages.create(CONFIG); var memory = Storages.create()) {
             assertInstanceOf(MemoryStorageManager.class, indexed);

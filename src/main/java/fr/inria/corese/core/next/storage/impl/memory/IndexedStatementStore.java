@@ -715,7 +715,8 @@ final class IndexedStatementStore
     }
 
     /**
-     * Builds one changed partition in the unpublished replacement state.
+     * Builds one changed partition in the unpublished replacement state. For an existing graph, each accepted
+     * statement and its canonical keys are shared across the three index copies in one pass over staged SPO.
      *
      * @param target          current state being merged without mutating its retained partitions
      * @param replacement     unpublished replacement state owning the changed partitions
@@ -735,33 +736,32 @@ final class IndexedStatementStore
             }
             return count;
         }
-        // Each merge copies the existing indexes for atomic publication. Insertion into
-        // POS and OSP is limited to the newly accepted statements.
         final TripleIndex merged = existing.spo.copy();
-        // Pre-seed staging from OSP roots so that singleton-third object keys reuse the original
-        // canonical TermKey objects rather than creating new ones during the lazy SPO seeding.
-        merged.initStaging(existing.osp);
-        final List<Statement> incoming = new ArrayList<>();
-        additions.visit(StatementPattern.matchAll(), s -> {
-            if (merged.add(s, existing.context)) {
-                incoming.add(s);
+        merged.seedStagingFromRoots(existing.pos, existing.osp);
+        final TripleIndexCursor cursor = additions.cursor(null, null, null);
+        TripleIndex pos = null;
+        TripleIndex osp = null;
+        long count = 0;
+        for (Statement staged; (staged = cursor.next()) != null;) {
+            final TermKey subject = merged.internStagedKey(staged.getSubject());
+            final TermKey predicate = merged.internStagedKey(staged.getPredicate());
+            final TermKey object = merged.internStagedKey(staged.getObject());
+            final Statement shared = StatementCapture.sharedStatement(staged, subject, predicate, object,
+                    existing.context);
+            if (!merged.add(shared, subject, predicate, object)) {
+                continue;
             }
-            return false;
-        });
-        final long count = incoming.size();
+            // Duplicate-only batches leave the secondary indexes untouched.
+            if (count == 0) {
+                pos = existing.pos.copy();
+                osp = existing.osp.copy();
+            }
+            pos.add(shared, subject, predicate, object, merged);
+            osp.add(shared, subject, predicate, object, merged);
+            count++;
+        }
         if (count == 0) {
             return 0;
-        }
-        // After merged.add() the staging terms hold all canonical keys; use them for POS/OSP.
-        final TripleIndex pos = existing.pos.copy();
-        final TripleIndex osp = existing.osp.copy();
-        for (final Statement s : incoming) {
-            final TermKey sub  = merged.canonicalKey(s.getSubject());
-            final TermKey pred = merged.canonicalKey(s.getPredicate());
-            final TermKey obj  = merged.canonicalKey(s.getObject());
-            final Statement shared = StatementCapture.sharedStatement(s, sub, pred, obj, existing.context);
-            pos.add(shared, sub, pred, obj, merged);
-            osp.add(shared, sub, pred, obj, merged);
         }
         merged.finishStaging();
         existing.references--;
