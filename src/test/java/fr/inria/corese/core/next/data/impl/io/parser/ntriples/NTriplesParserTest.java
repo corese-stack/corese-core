@@ -256,4 +256,19 @@ class NTriplesParserTest {
                 "<http://example.org/s> <http://example.org/p> \"" + malformed + "\" .")));
         assertThrows(ParsingException.class, () -> parser.parse(new StringReader("#" + malformed)));
     }
+
+    @Test
+    @DisplayName("#656 - blank node label with 2+ digits accepted (e.g. _:12.)")
+    void testBlankNodeLabelMultipleDigits() {
+        // _:12. must be accepted: "12" is the label, "." is the statement terminator
+        parser.parse(new StringReader("<x:s> <x:p> _:12."));
+        verify(mockModel).add(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("#656 - blank node label starting with digit, then mixed chars (e.g. _:1a2)")
+    void testBlankNodeLabelDigitThenLetterDigit() {
+        parser.parse(new StringReader("<x:s> <x:p> _:1a2 ."));
+        verify(mockModel).add(any(), any(), any());
+    }
 }
