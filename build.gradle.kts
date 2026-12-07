@@ -84,6 +84,30 @@ configurations[nextTestSources.implementationConfigurationName]
 configurations.testImplementation.get().extendsFrom(configurations[nextTestSources.implementationConfigurationName])
 configurations.testRuntimeOnly.get().extendsFrom(configurations[nextTestSources.runtimeOnlyConfigurationName])
 
+val generateCoreseVersionProperties by tasks.registering {
+    val outputDir = layout.buildDirectory.dir("generated-resources/corese-version")
+    val appVersion = Meta.version
+    inputs.property("version", appVersion)
+    outputs.dir(outputDir)
+    doLast {
+        val propsFile = outputDir.get().file("fr/inria/corese/core/next/corese-version.properties").asFile
+        propsFile.parentFile.mkdirs()
+        propsFile.writeText("version=$appVersion\n", Charsets.UTF_8)
+    }
+}
+
+tasks.named<Copy>("processResources") {
+    from(generateCoreseVersionProperties)
+}
+
+tasks.named<Copy>(nextSources.processResourcesTaskName) {
+    from(generateCoreseVersionProperties)
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty("corese.expectedVersion", Meta.version)
+}
+
 tasks.named<JavaCompile>(nextSources.compileJavaTaskName) {
     dependsOn("generateGrammarSource")
     options.encoding = "UTF-8"
@@ -141,7 +165,7 @@ object Meta {
     // Project coordinates
     const val groupId = "fr.inria.corese"
     const val artifactId = "corese-core"
-    const val version = "4.6.4"
+    const val version = "5.0.0-SNAPSHOT"
 
     // Project description
     const val desc = "Corese is a Semantic Web Factory (triple store and SPARQL endpoint) implementing RDF, RDFS, SPARQL 1.1 Query and Update, Shacl. STTL. LDScript."
@@ -158,7 +182,7 @@ object Meta {
 
 // Java compilation settings
 java {
-    withJavadocJar()                             // Include Javadoc JAR in publications
+    // withJavadocJar() handled by com.vanniktech.maven.publish
     withSourcesJar()                             // Include sources JAR in publications
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21

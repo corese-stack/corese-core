@@ -56,7 +56,7 @@ jobs:
         run: ./gradlew clean assemble
 
       - name: Gradle tests
-        run: ./gradlew test
+        run: ./gradlew test nextTest
 
       - name: Generate JaCoCo Coverage Report
         run: ./gradlew jacocoTestReport
