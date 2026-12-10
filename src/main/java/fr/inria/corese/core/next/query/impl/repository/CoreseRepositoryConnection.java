@@ -37,6 +37,7 @@ import fr.inria.corese.core.next.query.impl.sparql.ast.DescribeQueryAst;
 import fr.inria.corese.core.next.query.impl.sparql.ast.QueryAst;
 import fr.inria.corese.core.next.query.impl.sparql.ast.SelectQueryAst;
 import fr.inria.corese.core.next.query.impl.sparql.ast.UpdateRequestAst;
+import fr.inria.corese.core.next.query.impl.sparql.execution.PreparedQueryPlan;
 import fr.inria.corese.core.next.query.impl.sparql.execution.SparqlQueryExecutor;
 import fr.inria.corese.core.next.query.impl.sparql.update.UpdateTransaction;
 import fr.inria.corese.core.next.storage.api.StorageManager;
@@ -47,6 +48,8 @@ import fr.inria.corese.core.next.storage.api.transaction.TransactionManager;
 
 import fr.inria.corese.core.next.data.api.io.option.RDFParsingOptions;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
@@ -83,6 +86,14 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
     private Dataset connectionDataset;
     private Transaction transaction;
     private boolean open = true;
+    // LRU cache: avoids re-parsing and re-compiling repeated queries on the same connection.
+    @SuppressWarnings("java:S2160") // LinkedHashMap override for removeEldestEntry
+    private final Map<String, PreparedQueryPlan> planCache = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, PreparedQueryPlan> eldest) {
+            return size() > 128;
+        }
+    };
 
     CoreseRepositoryConnection(Repository repository, StorageManager storage) {
         this(repository, storage, RepositoryImportModel.FLUSH_THRESHOLD);
@@ -373,12 +384,27 @@ public final class CoreseRepositoryConnection implements RepositoryConnection {
     public TupleQuery prepareTupleQuery(String queryString, String baseIRI) {
         checkOpen();
         String source = requireSource(queryString, PARAM_QUERY_STRING);
-        QueryAst ast = parser.parse(source, baseIRI);
-        if (!(ast instanceof SelectQueryAst select)) {
-            throw new QuerySyntaxException(
-                    "Expected a SELECT query, got: " + ast.getClass().getSimpleName());
+        SparqlQueryExecutor exec = executorFor(baseIRI);
+        // Cache plans only for the common baseIRI == null case, where the executor is shared.
+        PreparedQueryPlan plan;
+        if (baseIRI == null) {
+            plan = planCache.computeIfAbsent(source, s -> {
+                QueryAst ast = parser.parse(s, null);
+                if (!(ast instanceof SelectQueryAst)) {
+                    throw new QuerySyntaxException(
+                            "Expected a SELECT query, got: " + ast.getClass().getSimpleName());
+                }
+                return exec.prepare(s, ast);
+            });
+        } else {
+            QueryAst ast = parser.parse(source, baseIRI);
+            if (!(ast instanceof SelectQueryAst select)) {
+                throw new QuerySyntaxException(
+                        "Expected a SELECT query, got: " + ast.getClass().getSimpleName());
+            }
+            plan = exec.prepare(source, select);
         }
-        CoreseTupleQuery q = new CoreseTupleQuery(source, select, executorFor(baseIRI), this::checkOpen);
+        CoreseTupleQuery q = new CoreseTupleQuery(source, plan, exec, this::checkOpen);
         applyConnectionDataset(q);
         return q;
     }

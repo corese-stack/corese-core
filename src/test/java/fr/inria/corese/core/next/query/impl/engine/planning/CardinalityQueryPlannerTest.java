@@ -93,6 +93,20 @@ class CardinalityQueryPlannerTest {
             scans.add(pattern);
             return storage.queries().find(pattern).peek(statement -> visited[0]++);
         }).when(operations).find(any());
+        doAnswer(call -> {
+            StatementPattern pattern = call.getArgument(0);
+            scans.add(pattern);
+            java.util.function.Predicate<fr.inria.corese.core.next.data.api.model.Statement> visitor = call.getArgument(1);
+            try (var stream = storage.queries().find(pattern).peek(statement -> visited[0]++)) {
+                return stream.anyMatch(visitor);
+            }
+        }).when(operations).visitFirst(any(), any());
+        doAnswer(call -> {
+            StatementPattern pattern = call.getArgument(0);
+            scans.add(pattern);
+            visited[0]++;
+            return storage.queries().contains(pattern);
+        }).when(operations).contains(any());
         StorageManager observed = mock(StorageManager.class, delegatesTo(storage));
         when(observed.queries()).thenReturn(operations);
         doThrow(UnsupportedOperationException.class).when(observed).openReadSnapshot();

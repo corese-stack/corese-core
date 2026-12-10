@@ -685,6 +685,10 @@ class MemoryStorageTest {
                 patterns.add(invocation.getArgument(0));
                 return invocation.callRealMethod();
             }).when(queries).find(org.mockito.ArgumentMatchers.any());
+            org.mockito.Mockito.doAnswer(invocation -> {
+                patterns.add(invocation.getArgument(0));
+                return invocation.callRealMethod();
+            }).when(queries).visitFirst(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
             org.mockito.Mockito.doReturn(queries).when(session).queries();
             var owner = org.mockito.Mockito.spy(root);
             org.mockito.Mockito.doReturn(session).when(owner).openSession();

@@ -75,6 +75,15 @@ public interface Edge {
         return false;
     }
 
+    /**
+     * Returns {@code true} when the storage layer has already applied all bound-variable constraints
+     * from the query pattern, so the evaluator's term-by-term {@code match()} check is redundant.
+     * Storage-backed edges override this to skip the unnecessary comparison in the hot evaluation loop.
+     */
+    default boolean isStorageFiltered() {
+        return false;
+    }
+
     default DatatypeValue getGraphValue() {
         Node node = getGraph();
         if (node == null) {

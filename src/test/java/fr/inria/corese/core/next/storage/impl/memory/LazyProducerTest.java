@@ -8,7 +8,6 @@ import fr.inria.corese.core.next.query.api.exception.QueryTimeoutException;
 import fr.inria.corese.core.next.query.impl.engine.eval.Eval;
 import fr.inria.corese.core.next.query.impl.engine.eval.RdfTermMatcher;
 import fr.inria.corese.core.next.query.impl.engine.eval.SparqlKgramEvaluator;
-import fr.inria.corese.core.next.query.impl.engine.spi.Matcher;
 import fr.inria.corese.core.next.query.impl.engine.model.Edge;
 import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.spi.Environment;
@@ -20,6 +19,7 @@ import fr.inria.corese.core.next.query.impl.sparql.ast.SelectQueryAst;
 import fr.inria.corese.core.next.storage.Storages;
 import fr.inria.corese.core.next.storage.api.StorageManager;
 import fr.inria.corese.core.next.storage.api.config.StorageConfig;
+import fr.inria.corese.core.next.storage.api.model.StatementPattern;
 import fr.inria.corese.core.next.storage.api.operations.QueryOperations;
 import org.junit.jupiter.api.Test;
 
@@ -54,11 +54,27 @@ class LazyProducerTest {
             when(observed.queries()).thenReturn(queries);
             when(observed.openReadSnapshot()).thenThrow(UnsupportedOperationException.class);
             when(observed.metadata()).thenReturn(root.metadata());
+            when(queries.contains(any())).thenAnswer(call -> {
+                read.incrementAndGet();
+                return root.queries().contains(call.getArgument(0));
+            });
             when(queries.find(any())).thenAnswer(call -> {
                 opened.incrementAndGet();
                 return root.queries().find(call.getArgument(0)).peek(s -> {
                     read.incrementAndGet(); callback.accept(s);
                 }).onClose(closed::incrementAndGet);
+            });
+            when(queries.visitFirst(any(), any())).thenAnswer(call -> {
+                opened.incrementAndGet();
+                StatementPattern p = call.getArgument(0);
+                java.util.function.Predicate<Statement> visitor = call.getArgument(1);
+                try (var stream = root.queries().find(p)) {
+                    return stream.anyMatch(s -> {
+                        read.incrementAndGet(); callback.accept(s); return visitor.test(s);
+                    });
+                } finally {
+                    closed.incrementAndGet();
+                }
             });
             executor = new SparqlQueryExecutor(observed);
         }
@@ -161,13 +177,13 @@ class LazyProducerTest {
         }
     }
 
-    @Test void matcherFailureClosesTheCurrentlySuspendedEdgeCursor() throws Exception {
+    @Test void storageFailureClosesTheCurrentlySuspendedEdgeCursor() throws Exception {
+        // Storage-backed edges skip the matcher (isStorageFiltered=true), so we inject the failure
+        // via the traversal callback to exercise the same cursor-cleanup path in Eval's finally block.
         try (var f = new Fixture()) {
+            f.callback = s -> { throw new IllegalStateException("traversal failed mid-cursor"); };
             var producer = new StorageManagerProducer(f.observed);
-            Matcher matcher = mock(Matcher.class);
-            when(matcher.match(any(Edge.class), any(Edge.class), any(Environment.class)))
-                    .thenThrow(new IllegalStateException("matcher failed"));
-            var eval = Eval.create(producer, new SparqlKgramEvaluator(), matcher);
+            var eval = Eval.create(producer, new SparqlKgramEvaluator(), new RdfTermMatcher());
             var query = new CoreseAstQueryBuilder().toNextQuery((SelectQueryAst) new SparqlParser().parse("SELECT * { ?s ?p ?o }"));
             assertThrows(IllegalStateException.class, () -> eval.query(query));
             assertEquals(1, f.read.get()); f.assertReleased();

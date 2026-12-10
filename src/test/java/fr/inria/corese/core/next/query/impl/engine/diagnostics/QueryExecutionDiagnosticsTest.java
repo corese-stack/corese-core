@@ -94,7 +94,8 @@ class QueryExecutionDiagnosticsTest {
             assertTrue(profile.format().contains("estimate=200; iterations=1; candidates=1"));
             assertThrows(UnsupportedOperationException.class, () -> profile.patterns().clear());
             verify(operations, times(2)).count(any());
-            verify(operations, times(2)).find(any());
+            verify(operations, times(1)).find(any());
+            verify(operations, times(1)).visitFirst(any(), any());
             assertEquals(opened.get(), closed.get(), "Evaluation releases snapshots before returning");
         }
     }

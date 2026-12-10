@@ -10,6 +10,8 @@ import fr.inria.corese.core.next.data.api.exception.IncorrectOperationException;
 import fr.inria.corese.core.next.data.api.literal.CoreDatatype;
 import fr.inria.corese.core.next.data.api.literal.CoreDatatypes;
 import fr.inria.corese.core.next.data.api.literal.XSDDatatype;
+import fr.inria.corese.core.next.data.api.model.DatatypeValue;
+import fr.inria.corese.core.next.data.api.model.RdfValueOrder;
 import fr.inria.corese.core.next.data.spi.term.literal.AbstractLiteral;
 import fr.inria.corese.core.next.data.spi.term.literal.AbstractNumber;
 
@@ -126,6 +128,19 @@ public final class SimpleDecimal extends AbstractNumber {
             return value.compareTo(number.value);
         }
         return Double.compare(doubleValue(), other.doubleValue());
+    }
+
+    /**
+     * Fast path for ORDER BY / MIN / MAX: when both sides are SimpleDecimal, go directly
+     * to BigDecimal.compareTo() without the full RdfValueOrder dispatch chain
+     * (kindRank, literalFamily, isNumeric, … ≈ 70 method calls per comparison).
+     */
+    @Override
+    public int compare(DatatypeValue other) {
+        if (other instanceof SimpleDecimal sd) {
+            return value.compareTo(sd.value);
+        }
+        return RdfValueOrder.compareValues(this, other);
     }
 
     @Override

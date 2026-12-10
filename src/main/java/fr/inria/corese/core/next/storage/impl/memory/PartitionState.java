@@ -61,6 +61,18 @@ final class PartitionState {
         if (contexts.length == 0) {
             return copy();
         }
+        // Fast path: single context — skip ArrayList allocation and sort (trivially sorted).
+        if (contexts.length == 1) {
+            final PartitionState copy = new PartitionState();
+            final GraphPartition partition = graphs.get(contexts[0]);
+            if (partition != null) {
+                partition.references++;
+                copy.graphs.put(partition.context, partition);
+                copy.size = partition.spo.size();
+            }
+            copy.nextOrdinal = nextOrdinal;
+            return copy;
+        }
         final PartitionState copy = new PartitionState();
         final List<GraphPartition> selected = new ArrayList<>();
         for (final Resource graph : contexts) {

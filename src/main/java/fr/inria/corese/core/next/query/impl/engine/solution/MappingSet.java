@@ -36,6 +36,9 @@ public final class MappingSet {
     HashMap<String, String> intersection; // intersection of variables
     List<String> varList;
     boolean isBound = false;
+    // Hash join index: keyed by the single common variable's value.
+    // Built when isBound && varList.size() == 1 for O(1) lookup instead of binary search.
+    private HashMap<Node, List<Mapping>> hashIndex;
 
 
     public MappingSet(Exp exp, MappingSet s1, MappingSet s2) {
@@ -83,7 +86,20 @@ public final class MappingSet {
         isBound = checkBound(varList);
 
         if (isBound) {
-            set2.getMappings().sort(varList);
+            if (varList.size() == 1) {
+                // Single common variable: build O(M) hash index for O(1) lookup.
+                String joinVar = varList.getFirst();
+                Mappings m2 = set2.getMappings();
+                hashIndex = new HashMap<>(m2.size() * 2);
+                for (Mapping m : m2) {
+                    Node key = m.getNodeValue(joinVar);
+                    if (key != null) {
+                        hashIndex.computeIfAbsent(key, k -> new ArrayList<>()).add(m);
+                    }
+                }
+            } else {
+                set2.getMappings().sort(varList);
+            }
         }
     }
 
@@ -112,6 +128,15 @@ public final class MappingSet {
      * PRAGMA: if isBound, map2 has been sorted by start() above
      */
     public Iterable<Mapping> getCandidateMappings(Mapping m) {
+        if (hashIndex != null) {
+            // O(1) hash lookup by single join variable.
+            Node key = m.getNodeValue(varList.getFirst());
+            if (key == null) {
+                return set2.getMappings(); // join var unbound — fall back to full scan
+            }
+            List<Mapping> candidates = hashIndex.get(key);
+            return candidates != null ? candidates : List.of();
+        }
         if (isBound) {
             return () -> new Iterate(m);
         }

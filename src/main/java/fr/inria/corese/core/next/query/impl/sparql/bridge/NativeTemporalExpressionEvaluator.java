@@ -1,7 +1,6 @@
 package fr.inria.corese.core.next.query.impl.sparql.bridge;
 
 import fr.inria.corese.core.next.data.api.literal.XSDDatatype;
-
 import fr.inria.corese.core.next.data.api.model.DatatypeValue;
 import fr.inria.corese.core.next.data.api.term.Literal;
 import fr.inria.corese.core.next.data.api.vocabulary.XSD;
@@ -44,10 +43,20 @@ final class NativeTemporalExpressionEvaluator {
     static DatatypeValue evaluateComponent(
             NumericExpressionAst expression, NativeEvaluationContext context) {
         return switch (expression) {
-            case YearAst unary -> context.values().createLiteral(
-                    BigInteger.valueOf(calendar(unary.argument(), context).getYear()));
-            case MonthAst unary -> context.values().createLiteral(
-                    BigInteger.valueOf(calendar(unary.argument(), context).getMonth()));
+            case YearAst unary -> {
+                DatatypeValue v = context.required(unary.argument());
+                yield context.values().createLiteral(BigInteger.valueOf(
+                        v instanceof Literal lit && lit.getCoreDatatype() == XSDDatatype.DATETIME
+                                ? yearFromLabel(lit.getLabel())
+                                : calendar(unary.argument(), context).getYear()));
+            }
+            case MonthAst unary -> {
+                DatatypeValue v = context.required(unary.argument());
+                yield context.values().createLiteral(BigInteger.valueOf(
+                        v instanceof Literal lit && lit.getCoreDatatype() == XSDDatatype.DATETIME
+                                ? monthFromLabel(lit.getLabel())
+                                : calendar(unary.argument(), context).getMonth()));
+            }
             case DayAst unary -> context.values().createLiteral(
                     BigInteger.valueOf(calendar(unary.argument(), context).getDay()));
             case HoursAst unary -> context.values().createLiteral(
@@ -58,6 +67,42 @@ final class NativeTemporalExpressionEvaluator {
             default -> throw new UnsupportedQueryFeatureException(
                     "Temporal component is not supported: " + expression.getClass().getSimpleName());
         };
+    }
+
+    /**
+     * Extracts the year from a canonical xsd:dateTime lexical form without parsing an
+     * XMLGregorianCalendar. The format is {@code YYYY-MM-DDThh:mm:ss...} (or with a leading
+     * '-' for negative years). Returns {@link Integer#MIN_VALUE} when the label does not match
+     * the expected layout, signalling the caller to fall back to the full calendar parse.
+     */
+    private static int yearFromLabel(String label) {
+        // Handle optional leading '-' for negative years.
+        int start = label.startsWith("-") ? 1 : 0;
+        int dash = label.indexOf('-', start);
+        if (dash < 1 || dash > start + 9) return Integer.MIN_VALUE;
+        try {
+            int year = Integer.parseInt(label, start, dash, 10);
+            return label.startsWith("-") ? -year : year;
+        } catch (NumberFormatException e) {
+            return Integer.MIN_VALUE;
+        }
+    }
+
+    /**
+     * Extracts the month from a canonical xsd:dateTime lexical form without parsing an
+     * XMLGregorianCalendar. Expects {@code YYYY-MM-...} layout (year part may vary in length).
+     */
+    private static int monthFromLabel(String label) {
+        int start = label.startsWith("-") ? 1 : 0;
+        int yearDash = label.indexOf('-', start);
+        if (yearDash < 1) return Integer.MIN_VALUE;
+        int monthEnd = yearDash + 3; // MM is always 2 digits
+        if (monthEnd > label.length()) return Integer.MIN_VALUE;
+        try {
+            return Integer.parseInt(label, yearDash + 1, monthEnd, 10);
+        } catch (NumberFormatException e) {
+            return Integer.MIN_VALUE;
+        }
     }
 
     private static DatatypeValue seconds(

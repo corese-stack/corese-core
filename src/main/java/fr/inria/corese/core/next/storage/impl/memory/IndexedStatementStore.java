@@ -360,6 +360,21 @@ final class IndexedStatementStore
     }
 
     /**
+     * {@inheritDoc}
+     * Runs the visitor within the database monitor without creating a per-call snapshot copy,
+     * which makes this more efficient than {@link #find} for short-circuiting existence checks.
+     * Re-entrant: safe to call from within another {@code visitFirst} visitor on the same thread.
+     */
+    @Override
+    public boolean visitFirst(StatementPattern pattern, java.util.function.Predicate<Statement> visitor) {
+        pattern = StatementCapture.immutable(pattern);
+        synchronized (database) {
+            checkAccess();
+            return visit(state(), pattern, visitor);
+        }
+    }
+
+    /**
      * Traverses matching statements or live values until the visitor requests an early stop.
      *
      * @param state   state whose ownership is guarded by the database monitor

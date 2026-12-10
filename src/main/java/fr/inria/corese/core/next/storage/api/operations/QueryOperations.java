@@ -4,6 +4,7 @@ import fr.inria.corese.core.next.data.api.model.Statement;
 import fr.inria.corese.core.next.storage.api.exception.StorageException;
 import fr.inria.corese.core.next.storage.api.model.StatementPattern;
 
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -83,4 +84,21 @@ public interface QueryOperations {
      * @throws NullPointerException if {@code pattern} is {@code null}
      */
     boolean contains(StatementPattern pattern) throws StorageException;
+
+    /**
+     * Visits the first statement matching the given pattern, calling the visitor for it.
+     * Returns {@code true} if the visitor returned {@code true} for a matching statement,
+     * {@code false} otherwise. Unlike {@link #find}, this may run entirely within a
+     * single database monitor acquisition, avoiding per-call snapshot copies.
+     *
+     * @param pattern  Statement pattern to match
+     * @param visitor  predicate called for each match; return {@code true} to stop early
+     * @return true if the visitor requested early stop on a matching statement
+     * @throws StorageException if traversal fails
+     */
+    default boolean visitFirst(StatementPattern pattern, Predicate<Statement> visitor) throws StorageException {
+        try (Stream<Statement> stream = find(pattern)) {
+            return stream.anyMatch(visitor);
+        }
+    }
 }

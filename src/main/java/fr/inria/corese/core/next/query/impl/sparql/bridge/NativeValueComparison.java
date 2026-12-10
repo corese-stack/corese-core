@@ -90,6 +90,22 @@ final class NativeValueComparison {
             return left.getLabel().compareTo(right.getLabel());
         }
         if (isComparableCalendar(left, right)) {
+            // Fast path: when both dateTime labels are in UTC (ending with "Z") or both have no
+            // timezone, the ISO 8601 canonical form is lexicographically ordered — skip the
+            // costly XMLGregorianCalendar.compare() normalization.
+            if (left.getCoreDatatype() == XSDDatatype.DATETIME) {
+                String ll = left.getLabel();
+                String rl = right.getLabel();
+                boolean leftZ = ll.endsWith("Z");
+                boolean rightZ = rl.endsWith("Z");
+                char llOffset = ll.length() >= 19 ? ll.charAt(ll.length() - 6) : 0;
+                char rlOffset = rl.length() >= 19 ? rl.charAt(rl.length() - 6) : 0;
+                boolean leftNoTz = !leftZ && ll.length() >= 19 && llOffset != '+' && llOffset != '-';
+                boolean rightNoTz = !rightZ && rl.length() >= 19 && rlOffset != '+' && rlOffset != '-';
+                if ((leftZ && rightZ) || (leftNoTz && rightNoTz)) {
+                    return ll.compareTo(rl);
+                }
+            }
             int comparison = left.calendarValue().compare(right.calendarValue());
             if (comparison != DatatypeConstants.INDETERMINATE) {
                 return comparison;

@@ -140,4 +140,14 @@ public interface ProcessVisitor {
         return res;
     }
 
+    /**
+     * Returns {@code true} if this visitor's {@link #compare} implementation is
+     * the default no-op (returns {@code res} unchanged). Implementations that
+     * override {@link #compare} must also override this method to return
+     * {@code false} so that the sorter dispatches to the full visitor path.
+     */
+    default boolean isCompareNoop() {
+        return true;
+    }
+
 }

@@ -303,4 +303,41 @@ class QueryDeliveryDiagnosticsTest {
         functional.setFunctional(true);
         assertEquals(FallbackReason.UNSUPPORTED_OPERATOR, SelectCursor.fallbackReason(QueryPlan.create(functional)));
     }
+
+    /**
+     * Verifies that the FP-5 fast path (flat 4-level OPTIONAL streaming) produces correct results.
+     * Data: 7 entities with varying presence of optional properties B, C, D (all have A).
+     * Expected: 7 rows, each with A bound; B/C/D bound only when the triple is present.
+     */
+    @Test
+    void flatFourLevelOptionalProducesCorrectResults() {
+        try (var repo = Repositories.create()) {
+            repo.update("INSERT DATA { " +
+                    "<urn:s0> <urn:A> <urn:a0> ; <urn:B> <urn:b0> ; <urn:C> <urn:c0> ; <urn:D> <urn:d0> . " +
+                    "<urn:s1> <urn:A> <urn:a1> ; <urn:B> <urn:b1> ; <urn:C> <urn:c1> . " +
+                    "<urn:s2> <urn:A> <urn:a2> ; <urn:B> <urn:b2> . " +
+                    "<urn:s3> <urn:A> <urn:a3> . " +
+                    "<urn:s4> <urn:A> <urn:a4> ; <urn:C> <urn:c4> . " +
+                    "<urn:s5> <urn:A> <urn:a5> ; <urn:D> <urn:d5> . " +
+                    "<urn:s6> <urn:A> <urn:a6> ; <urn:B> <urn:b6> ; <urn:D> <urn:d6> . }");
+            try (var result = repo.select(
+                    "SELECT * WHERE { ?s <urn:A> ?a " +
+                    "OPTIONAL { ?s <urn:B> ?b } OPTIONAL { ?s <urn:C> ?c } OPTIONAL { ?s <urn:D> ?d } }")) {
+                var rows = result.stream().toList();
+                assertEquals(7, rows.size(), "FP-5 flat 4-level OPTIONAL must return one row per subject");
+                var s0 = rows.stream().filter(r -> r.getValue("s").stringValue().equals("urn:s0")).findFirst().orElseThrow();
+                assertNotNull(s0.getValue("b"), "s0 must have B bound");
+                assertNotNull(s0.getValue("c"), "s0 must have C bound");
+                assertNotNull(s0.getValue("d"), "s0 must have D bound");
+                var s3 = rows.stream().filter(r -> r.getValue("s").stringValue().equals("urn:s3")).findFirst().orElseThrow();
+                assertNull(s3.getValue("b"), "s3 must have B unbound");
+                assertNull(s3.getValue("c"), "s3 must have C unbound");
+                assertNull(s3.getValue("d"), "s3 must have D unbound");
+                var s4 = rows.stream().filter(r -> r.getValue("s").stringValue().equals("urn:s4")).findFirst().orElseThrow();
+                assertNull(s4.getValue("b"), "s4 must have B unbound");
+                assertNotNull(s4.getValue("c"), "s4 must have C bound");
+                assertNull(s4.getValue("d"), "s4 must have D unbound");
+            }
+        }
+    }
 }

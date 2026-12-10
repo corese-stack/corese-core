@@ -109,15 +109,56 @@ final class StatementCapture {
      */
     static StatementPattern immutable(final StatementPattern pattern) {
         Objects.requireNonNull(pattern, "pattern");
+        // Fast path: if all SPO components are already Simple* immutable types, return the original
+        // pattern unchanged. This avoids creating a new StatementPattern + Builder + LinkedHashSet
+        // on every visitFirst call in tight traversal loops (e.g. MINUS/NOT EXISTS anti-join scans
+        // that make O(offers) visitFirst calls per query). Contexts containing only null elements
+        // (default graph sentinel) are always already valid.
+        final Resource subj = pattern.getSubject();
+        final IRI pred = pattern.getPredicate();
+        final Value obj = pattern.getObject();
+        if (isSimpleType(subj) && isSimpleType(pred) && isSimpleType(obj)) {
+            // Null contexts (wildcard or default-graph sentinel) are always valid Simple* types.
+            // Use identity checks to avoid the getContexts() defensive copy in the common cases.
+            if (pattern.isContextWildcard() || pattern.isDefaultGraphOnly()) {
+                return pattern;
+            }
+            final Resource[] ctxs = pattern.getContexts();
+            boolean ctxsOk = true;
+            for (Resource ctx : ctxs) {
+                if (ctx != null && !isSimpleType(ctx)) { ctxsOk = false; break; }
+            }
+            if (ctxsOk) return pattern;
+        }
+        // Slow path: normalize all components to Simple* internal representations.
         final Resource[] contexts = pattern.getContexts();
         for (int i = 0; i < contexts.length; i++) {
             if (contexts[i] != null) {
                 contexts[i] = (Resource) immutable(contexts[i]);
             }
         }
-        return StatementPattern.of(pattern.getSubject() == null ? null : (Resource) immutable(pattern.getSubject()),
-                pattern.getPredicate() == null ? null : (IRI) immutable(pattern.getPredicate()),
-                pattern.getObject() == null ? null : immutable(pattern.getObject()), contexts);
+        return StatementPattern.of(subj == null ? null : (Resource) immutable(subj),
+                pred == null ? null : (IRI) immutable(pred),
+                obj == null ? null : immutable(obj), contexts);
+    }
+
+    /**
+     * Returns {@code true} when the value is null (wildcard) or already an immutable Simple* type
+     * recognised by the in-memory storage, allowing the fast path in
+     * {@link #immutable(StatementPattern)} to skip re-wrapping.
+     */
+    private static boolean isSimpleType(final Value value) {
+        return value == null
+                || value instanceof SimpleIRI
+                || value instanceof SimpleBNode
+                || value instanceof SimpleLiteral
+                || value instanceof SimpleInteger
+                || value instanceof SimpleDecimal
+                || value instanceof SimpleDouble
+                || value instanceof SimpleDate
+                || value instanceof SimpleDateTime
+                || value instanceof SimpleTime
+                || value instanceof SimpleDuration;
     }
 
     /**

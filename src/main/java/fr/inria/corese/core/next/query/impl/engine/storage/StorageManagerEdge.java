@@ -31,8 +31,30 @@ public final class StorageManagerEdge implements Edge {
         this.graph = statement.getContext() == null ? null : NodeImpl.forValue(statement.getContext());
     }
 
+    /**
+     * Creates an edge with pre-computed KGRAM nodes. Used by
+     * {@link StorageManagerProducer} to avoid redundant {@link NodeImpl#forValue} calls
+     * when a per-query node cache is available.
+     */
+    StorageManagerEdge(Statement statement, Node subject, Node predicate, Node object, Node graph) {
+        this.statement = Objects.requireNonNull(statement, "statement");
+        this.subject = Objects.requireNonNull(subject, "subject");
+        this.predicate = Objects.requireNonNull(predicate, "predicate");
+        this.object = Objects.requireNonNull(object, "object");
+        this.graph = graph;
+    }
+
     public Statement getSourceStatement() {
         return statement;
+    }
+
+    /**
+     * Storage already applied all bound-variable constraints when producing this edge,
+     * so the evaluator's term-by-term match check is redundant and can be skipped.
+     */
+    @Override
+    public boolean isStorageFiltered() {
+        return true;
     }
 
     @Override

@@ -5,11 +5,12 @@ import fr.inria.corese.core.next.data.api.model.DatatypeValue;
 import fr.inria.corese.core.next.data.api.term.Literal;
 import fr.inria.corese.core.next.query.api.exception.QueryTypeErrorException;
 import fr.inria.corese.core.next.query.api.exception.UnsupportedQueryFeatureException;
+import fr.inria.corese.core.next.query.impl.sparql.ast.TermAst;
 import fr.inria.corese.core.next.query.impl.sparql.ast.constraint.FunctionCallAst;
+import fr.inria.corese.core.next.query.impl.sparql.ast.constraint.StrAst;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Set;
-import javax.xml.datatype.DatatypeConstants;
 
 import static fr.inria.corese.core.next.query.impl.sparql.bridge.NativeNumericValues.DECIMAL;
 import static fr.inria.corese.core.next.query.impl.sparql.bridge.NativeNumericValues.INTEGER;
@@ -33,8 +34,29 @@ final class NativeCastExpressionEvaluator {
         if (function.arguments().size() != 1) {
             throw new QueryTypeErrorException("An XML Schema constructor requires exactly one argument");
         }
-        DatatypeValue value = context.required(function.arguments().getFirst());
         String target = iri.substring(XSD.length());
+        // Peephole: xsd:numeric(STR(x)) where x is already a numeric literal avoids the string round-trip.
+        TermAst argExpr = function.arguments().getFirst();
+        DatatypeValue value;
+        if (!STRING.equals(target) && argExpr instanceof StrAst strAst) {
+            DatatypeValue inner = context.evaluate(strAst.argument());
+            if (inner instanceof Literal innerLit && innerLit.isNumber()) {
+                // Already a numeric literal: skip the string round-trip entirely.
+                value = inner;
+            } else if (inner instanceof Literal innerLit) {
+                // Non-numeric typed literal (e.g. custom datatype) or plain literal:
+                // STR(x) = plain xsd:string with the lexical form — avoids re-evaluating STR(x).
+                value = context.values().createLiteral(innerLit.getLabel());
+            } else if (inner != null) {
+                // IRI: STR(iri) = plain xsd:string with the IRI string value.
+                value = context.values().createLiteral(inner.stringValue());
+            } else {
+                // Unbound variable: delegate to required() to throw the appropriate error.
+                value = context.required(argExpr);
+            }
+        } else {
+            value = context.required(argExpr);
+        }
         if (target.equals(STRING) && value.isIRI()) {
             return context.values().createLiteral(value.stringValue());
         }
@@ -44,10 +66,14 @@ final class NativeCastExpressionEvaluator {
         if (literal.isNumber()) literal = NativeNumericValues.normalized(literal);
         return switch (target) {
             case STRING -> context.values().createLiteral(stringValue(literal));
-            case "integer" -> context.values().createLiteral(integerValue(literal));
-            case "decimal" -> context.values().createLiteral(decimalValue(literal));
-            case "double" -> context.values().createLiteral(floatingValue(literal));
-            case "float" -> context.values().createLiteral((float) floatingValue(literal));
+            case "integer" -> literal.getCoreDatatype() == XSDDatatype.INTEGER
+                    ? literal : context.values().createLiteral(integerValue(literal));
+            case "decimal" -> literal.getCoreDatatype() == XSDDatatype.DECIMAL
+                    ? literal : context.values().createLiteral(decimalValue(literal));
+            case "double" -> literal.getCoreDatatype() == XSDDatatype.DOUBLE
+                    ? literal : context.values().createLiteral(floatingValue(literal));
+            case "float" -> literal.getCoreDatatype() == XSDDatatype.FLOAT
+                    ? literal : context.values().createLiteral((float) floatingValue(literal));
             case "boolean" -> context.values().createLiteral(booleanValue(literal));
             case "dateTime" -> dateTime(literal, context);
             default -> throw new IllegalStateException("Unrecognized validated constructor: " + target);
@@ -157,7 +183,7 @@ final class NativeCastExpressionEvaluator {
             throw new QueryTypeErrorException("Cannot cast this datatype to xsd:dateTime");
         }
         Literal result = context.values().createLiteral(whitespaceCollapsed(value.getLabel()), XSDDatatype.DATETIME.getIRI());
-        if (!DatatypeConstants.DATETIME.equals(result.calendarValue().getXMLSchemaType())) {
+        if (!javax.xml.datatype.DatatypeConstants.DATETIME.equals(result.calendarValue().getXMLSchemaType())) {
             throw new QueryTypeErrorException("Invalid xsd:dateTime lexical form");
         }
         return result;

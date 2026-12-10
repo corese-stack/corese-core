@@ -74,7 +74,8 @@ class PreparedPlanCacheTest {
             assertTrue(warm.profile().executionSetupNanos() > 0);
             assertEquals(cold.profile().patterns(), warm.profile().patterns());
             verify(reads, never()).count(any());
-            verify(reads, times(2)).find(any());
+            verify(reads, times(1)).find(any());
+            verify(reads, times(1)).visitFirst(any(), any());
         }
     }
 

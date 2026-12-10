@@ -11,7 +11,6 @@ import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.pattern.QueryPlan;
 import fr.inria.corese.core.next.query.impl.engine.solution.Mapping;
-import fr.inria.corese.core.next.query.impl.engine.solution.MappingSet;
 import fr.inria.corese.core.next.query.impl.engine.solution.Mappings;
 import fr.inria.corese.core.next.query.impl.engine.solution.Memory;
 import fr.inria.corese.core.next.query.impl.engine.spi.Environment;
@@ -19,20 +18,20 @@ import fr.inria.corese.core.next.query.impl.engine.spi.Evaluator;
 import fr.inria.corese.core.next.query.impl.engine.spi.Matcher;
 import fr.inria.corese.core.next.query.impl.engine.spi.Producer;
 import fr.inria.corese.core.next.query.impl.engine.spi.Provider;
-import fr.inria.corese.core.next.query.api.exception.QueryEvaluationException;
+import fr.inria.corese.core.next.query.impl.engine.storage.StorageManagerProducer;
 import fr.inria.corese.core.next.query.api.exception.QueryTypeErrorException;
+import fr.inria.corese.core.next.query.impl.sparql.bridge.StreamingGroupAccumulator;
 
-import fr.inria.corese.core.next.data.Values;
-import fr.inria.corese.core.next.query.impl.engine.model.NodeImpl;
 import fr.inria.corese.core.next.data.api.model.DatatypeValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 
-import static fr.inria.corese.core.next.query.impl.engine.model.ExprType.UNNEST;
 
 /**
  * Backtracking evaluator for compiled SPARQL operator graphs.
@@ -77,6 +76,14 @@ public final class Eval implements ExpType {
     // initial results to be completed
     Mappings initialResults;
     List<Node> empty = new ArrayList<>(0);
+    // Cached structures for EXISTS evaluation — avoid per-call allocation
+    private Memory existsMemory;
+    private Eval existsEval;
+    private Mappings existsMappings;
+    // Anti-join cache for FILTER NOT EXISTS: evaluate the right side once, then O(1) lookup
+    private Exp ajPattern;
+    private Set<Node> ajExcluded;
+    private String ajVarLabel;
     EvalGraph graphEvaluator;
     EvalJoin join;
     EvalOptional optional;
@@ -90,6 +97,9 @@ public final class Eval implements ExpType {
     // subeval = false: eval query/subquery
     // subeval = true:  eval statement (union, optional, minus, graph, join)
     boolean isSubEval = false;
+    // Streaming GROUP BY accumulator: when non-null, store() feeds rows here instead
+    // of materialising a Mapping, and aggregate() is skipped after the BGP completes.
+    private StreamingGroupAccumulator streamingAccumulator;
     // return only select variables in Mapping
     boolean optim = true;
     // Edge and Node producer
@@ -237,7 +247,14 @@ public final class Eval implements ExpType {
 
         if (!q.isFail()) {
             query(gNode, q, m, map);
-            aggregate();
+            if (streamingAccumulator != null) {
+                // BGP rows were streamed directly into accumulators; emit final Mappings now.
+                streamingAccumulator.finish(q, getResults(),
+                        getMemory(), getEvaluator(), getProducer());
+                streamingAccumulator = null;
+            } else {
+                aggregate();
+            }
             // order by
             complete();
         }
@@ -332,24 +349,196 @@ public final class Eval implements ExpType {
 
     /**
      * Evaluates an EXISTS graph pattern against the bindings of the current solution.
-     * The nested evaluation receives a fresh memory while copying every currently
+     *
+     * <p>When the same {@code pattern} object is encountered repeatedly (e.g. 908 times
+     * for FILTER NOT EXISTS in Q09), and only one outer variable is correlated, the
+     * right-side is evaluated once independently and the result is cached as a
+     * {@link HashSet} for O(1) look-up on each subsequent call.</p>
+     *
+     * <p>The nested evaluation receives a fresh memory while copying every currently
      * bound query node from the active environment, so correlated variables retain
-     * SPARQL EXISTS semantics even when evaluated inside an OPTIONAL or aggregate context.
+     * SPARQL EXISTS semantics even when evaluated inside an OPTIONAL or aggregate context.</p>
      */
     public boolean exists(Producer producer, Node graphNode, Environment env, Exp pattern) {
-        Memory nestedMemory = new Memory(match, evaluator);
-        evaluator.init(nestedMemory);
-        nestedMemory.init(getQuery());
-        switch (env) {
-            case Mapping map -> nestedMemory.copy(map, pattern);
-            case Memory mem -> mem.copyInto(nestedMemory, pattern);
-            case null, default -> getMemory().copyInto(nestedMemory, pattern);
+        // Fast path: anti-join already built for this pattern — O(1) lookup.
+        if (pattern == ajPattern && ajExcluded != null) {
+            if (logger.isTraceEnabled()) logger.trace("EXISTS anti-join hit: var={}", ajVarLabel);
+            return ajExcluded.contains(getMemory().getNode(ajVarLabel));
         }
 
-        Eval nested = copy(nestedMemory, producer);
-        Mappings mappings = nested.subEval(
-                getQuery(), graphNode, Stack.create(pattern), null, 0);
-        return !mappings.isEmpty();
+        // New pattern seen for the first time.
+        // Without a diagnostic observer: build the anti-join set eagerly and answer this
+        // first call directly — O(1) — skipping the per-binding subEval entirely.
+        // With a diagnostic observer (isShareable): fall through to subEval so the auxiliary
+        // pattern is visible to the observer, then build the anti-join for subsequent calls.
+        boolean hasDiagnostics = producer instanceof StorageManagerProducer smp && smp.hasDiagnostics();
+        if (pattern != ajPattern && !hasDiagnostics) {
+            ajPattern = pattern;
+            String sv = findSingleCorrelatedVar(pattern);
+            if (sv != null) {
+                Set<Node> excluded = buildAntiJoinSet(producer, graphNode, pattern, sv);
+                if (excluded != null) {
+                    ajExcluded = excluded;
+                    ajVarLabel = sv;
+                    if (logger.isDebugEnabled()) {
+                        logger.debug("EXISTS anti-join built eagerly: var={} excluded-size={}", sv, excluded.size());
+                    }
+                    return ajExcluded.contains(getMemory().getNode(ajVarLabel));
+                }
+                if (logger.isDebugEnabled()) {
+                    logger.debug("EXISTS anti-join build failed (stopped): var={}", sv);
+                }
+            } else if (logger.isDebugEnabled()) {
+                logger.debug("EXISTS anti-join skip: 0 or 2+ correlated vars in pattern");
+            }
+            // Ineligible (multiple correlated vars, or build was stopped).
+            ajExcluded = null;
+            ajVarLabel = null;
+        }
+        // pattern == ajPattern && ajExcluded == null: already determined ineligible.
+
+        // Slow path: materialize via a nested Eval with limit=1.
+        if (logger.isTraceEnabled()) logger.trace("EXISTS slow-path subEval (no anti-join)");
+        if (existsMemory == null) {
+            existsMemory = new Memory(match, evaluator);
+            evaluator.init(existsMemory);
+            existsMemory.init(getQuery());
+            existsEval = copy(existsMemory, producer);
+            existsEval.setLimit(1);
+            existsMappings = Mappings.create(getQuery(), true);
+            existsEval.setMappings(existsMappings);
+        } else {
+            existsMemory.start();
+            existsEval.state.reset();
+            existsEval.setLimit(1);
+            existsMappings.getList().clear();
+        }
+        switch (env) {
+            case Mapping map -> existsMemory.copy(map, pattern);
+            case Memory mem -> mem.copyInto(existsMemory, pattern);
+            case null, default -> getMemory().copyInto(existsMemory, pattern);
+        }
+        existsEval.subEval(getQuery(), graphNode, Stack.create(pattern), null, 0);
+        boolean result = !existsMappings.isEmpty();
+
+        // After the first subEval for a new pattern (diagnostic path), try to build
+        // an anti-join set so subsequent calls use O(1) lookup instead of full subEval.
+        if (pattern != ajPattern) {
+            ajPattern = pattern;
+            String sv = findSingleCorrelatedVar(pattern);
+            if (sv != null) {
+                Set<Node> excluded = buildAntiJoinSet(producer, graphNode, pattern, sv);
+                if (excluded != null) {
+                    ajExcluded = excluded;
+                    ajVarLabel = sv;
+                    if (logger.isDebugEnabled()) {
+                        logger.debug("EXISTS anti-join built after first subEval (diagnostics path): var={} excluded-size={}",
+                                sv, excluded.size());
+                    }
+                } else {
+                    ajExcluded = null;
+                    ajVarLabel = null;
+                }
+            } else {
+                ajExcluded = null;
+                ajVarLabel = null;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns the single variable label that is both present in {@code pattern} and
+     * bound in the current outer {@link Memory}, or {@code null} if zero or more than
+     * one such variable exists. Used to decide whether a hash anti-join is applicable.
+     */
+    private String findSingleCorrelatedVar(Exp pattern) {
+        List<String> patternVars = new ArrayList<>();
+        pattern.getVariables(patternVars);
+        Memory outerMem = getMemory();
+        String found = null;
+        for (String label : patternVars) {
+            if (outerMem.getNode(label) != null) {
+                if (found != null) return null; // more than one correlated var
+                found = label;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Builds the exclusion set for a hash anti-join on a single correlated variable.
+     * Uses the lock-held fast path ({@link StorageManagerProducer#collectBGPSharedValues})
+     * when available, falling back to {@link #evalIndependent} for other producers.
+     *
+     * @return the exclusion set, or {@code null} when evaluation was stopped or failed
+     */
+    private Set<Node> buildAntiJoinSet(Producer producer, Node graphNode, Exp pattern, String sv) {
+        List<Filter> filters = collectFiltersFromPattern(pattern);
+        Predicate<Environment> filterCb = filters.isEmpty() ? null
+                : (fe) -> evalFiltersForExists(filters, fe);
+        Set<Node> excluded = new HashSet<>();
+        if (producer instanceof StorageManagerProducer smp
+                && smp.collectBGPSharedValues(graphNode, getQuery().getFrom(graphNode), pattern, getQuery(), sv, excluded, filterCb)) {
+            return excluded;
+        }
+        Mappings rightMappings = evalIndependent(producer, graphNode, pattern);
+        if (state.isStopped()) return null;
+        for (Mapping m : rightMappings) {
+            Node val = m.getNodeValue(sv);
+            if (val != null) excluded.add(val);
+        }
+        return excluded;
+    }
+
+    /**
+     * Evaluates {@code pattern} with no inherited outer bindings, using a fresh
+     * {@link Memory} and {@link Eval} instance. Used for hash anti-join pre-computation
+     * in {@link #exists} and {@link EvalMinus}.
+     */
+    Mappings evalIndependent(Producer p, Node graphNode, Exp pattern) {
+        Memory freshMem = new Memory(match, evaluator);
+        evaluator.init(freshMem);
+        freshMem.init(getQuery());
+        Eval freshEval = copy(freshMem, p);
+        Mappings results = Mappings.create(getQuery(), true);
+        freshEval.setMappings(results);
+        freshEval.subEval(getQuery(), graphNode, Stack.create(pattern), null, 0);
+        return results;
+    }
+
+    /** Collects all FILTER objects from the top-level BGP structure of a pattern. */
+    static List<Filter> collectFiltersFromPattern(Exp pattern) {
+        List<Filter> result = new ArrayList<>();
+        collectFiltersInto(pattern, result);
+        return result;
+    }
+
+    private static void collectFiltersInto(Exp exp, List<Filter> result) {
+        if (exp.isFilter()) {
+            Filter f = exp.getFilter();
+            if (f != null) result.add(f);
+        } else if (exp.isBGP() || exp.isBGPAnd()) {
+            for (int i = 0; i < exp.size(); i++) {
+                collectFiltersInto(exp.get(i), result);
+            }
+        }
+    }
+
+    /**
+     * Evaluates all collected FILTER expressions against {@code filterEnv}.
+     * Returns {@code false} if any filter fails or raises a type error.
+     */
+    boolean evalFiltersForExists(List<Filter> filters, Environment filterEnv) {
+        for (Filter f : filters) {
+            try {
+                DatatypeValue result = eval(f, filterEnv, getProducer());
+                if (result == null || !result.isTrue()) return false;
+            } catch (QueryTypeErrorException e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -598,6 +787,10 @@ public final class Eval implements ExpType {
             state.setLimit((int) Math.min(state.getLimit(), (long) q.getOffset() + 1));
         }
         starter(q);
+        // Initialise streaming GROUP BY accumulator when the query is eligible.
+        // Only for query/subquery eval frames (not for sub-expression frames that
+        // call starter() directly via subEval()).
+        streamingAccumulator = StreamingGroupAccumulator.createIfEligible(q);
     }
 
     public void setLimit(int n) {
@@ -828,6 +1021,36 @@ public final class Eval implements ExpType {
     private int and(Producer p, Node graphNode, Exp exp, Stack stack, Mappings data, int n) {
         getVisitor().bgp(this, getGraphNode(graphNode), exp, null);
 
+        // BGP streaming + accumulator merged fast path:
+        // When the terminal BGP feeds a streaming GROUP BY accumulator, bind each solution
+        // directly into Memory (no Mapping allocation per row) and accumulate inline,
+        // bypassing the eval(n+1)→solution()→store() call chain entirely.
+        // Saves one Mapping allocation (2 Node[] + object) and ~3 method call frames per row.
+        if (data == null && streamingAccumulator != null
+                && n + 1 >= stack.size()
+                && p instanceof StorageManagerProducer smp
+                && !smp.hasDiagnostics()
+                && smp.isEligibleForPureBGPStreaming(exp)) {
+            List<Node> from = getQuery().getFrom(graphNode);
+            if (logger.isTraceEnabled()) {
+                logger.trace("BGP+accumulator merged FP: patterns={}", exp.size());
+            }
+            Memory env = getMemory();
+            StreamingGroupAccumulator acc = streamingAccumulator;
+            boolean[] stopped = {false};
+            boolean eligible = smp.forEachBGPSolutionIntoMemory(graphNode, from, exp, getQuery(), env, n, () -> {
+                if (state.isStopped()) {
+                    stopped[0] = true;
+                    return true;
+                }
+                state.incrementCall();
+                state.incrementResult();
+                acc.accumulate(env);
+                return false;
+            });
+            if (eligible) return stopped[0] ? STOP : n - 1;
+        }
+
         if (data != null && exp.size() > 0 && exp.get(0).isEdgePath()) {
             // pass Mappings data as values clause
             exp = exp.complete(data);
@@ -1038,6 +1261,14 @@ public final class Eval implements ExpType {
      */
     private int store(Producer p, Mapping m) {
         state.incrementResult();
+        if (streamingAccumulator != null && m == null) {
+            // Route directly into the streaming GROUP BY accumulator instead of
+            // materialising a Mapping.  m == null is the invariant for the normal
+            // backtracking path; pre-built Mapping arguments fall through to the
+            // standard path.
+            streamingAccumulator.accumulate(getMemory());
+            return -1;
+        }
         Mapping ans = m;
         if (m == null) {
             ans = getMemory().store(getQuery(), p, isSubEval);
@@ -1071,7 +1302,7 @@ public final class Eval implements ExpType {
     }
 
     private boolean match(Edge qEdge, Edge edge, Node gNode, Node graphNode, Memory memory) {
-        if (!getMatcher().match(qEdge, edge, memory)) {
+        if (!edge.isStorageFiltered() && !getMatcher().match(qEdge, edge, memory)) {
             return false;
         }
         if (gNode == null || graphNode == null) {

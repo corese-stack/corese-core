@@ -49,6 +49,11 @@ public final class DiagnosticProducer extends StorageManagerProducer {
         super.closeEdges(edges instanceof DiagnosticEdges measured ? measured.delegate : edges);
     }
 
+    @Override
+    public boolean hasDiagnostics() {
+        return true;
+    }
+
     /** Wraps only explicitly profiled traversals and preserves repeatable iteration. */
     private record DiagnosticEdges(Iterable<Edge> delegate,
             ExecutionDiagnostics.PatternCounters counters) implements Iterable<Edge> {

@@ -27,10 +27,20 @@ final class StorageBindingEnvironment implements Environment {
 
     private final Environment delegate;
     private final StorageBindingSet bindings;
+    /** Query context override when no delegate environment is available. */
+    private final QueryPlan queryPlan;
 
     StorageBindingEnvironment(Environment delegate, StorageBindingSet bindings) {
         this.delegate = delegate;
         this.bindings = bindings;
+        this.queryPlan = null;
+    }
+
+    /** Constructor for standalone streaming paths that have no delegate environment but need query context. */
+    StorageBindingEnvironment(QueryPlan queryPlan, StorageBindingSet bindings) {
+        this.delegate = null;
+        this.bindings = bindings;
+        this.queryPlan = queryPlan;
     }
 
     @Override
@@ -49,6 +59,7 @@ final class StorageBindingEnvironment implements Environment {
 
     @Override
     public QueryPlan getQuery() {
+        if (queryPlan != null) return queryPlan;
         return delegate == null ? null : delegate.getQuery();
     }
 
@@ -81,6 +92,8 @@ final class StorageBindingEnvironment implements Environment {
 
     @Override
     public Node getNode(String label) {
+        Node node = bindings.getByLabel(label);
+        if (node != null) return node;
         return delegate == null ? null : delegate.getNode(label);
     }
 

@@ -9,6 +9,7 @@ import fr.inria.corese.core.next.query.api.repository.Repository;
 import fr.inria.corese.core.next.storage.api.StorageManager;
 import fr.inria.corese.core.next.storage.api.exception.ErrorCode;
 import fr.inria.corese.core.next.storage.api.exception.StorageException;
+import fr.inria.corese.core.next.storage.api.model.StatementPattern;
 import fr.inria.corese.core.next.storage.api.operations.QueryOperations;
 import fr.inria.corese.core.next.storage.impl.memory.MemoryStorageManager;
 import fr.inria.corese.core.next.storage.impl.memory.StorageBenchmark;
@@ -26,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -73,6 +75,15 @@ class ProgressiveSelectTest {
                     if (closingFailure.get() != null) throw closingFailure.get();
                 });
             }).when(queries).find(any());
+            doAnswer(visitCall -> {
+                StatementPattern pattern = visitCall.getArgument(0);
+                Predicate<Statement> original = visitCall.getArgument(1);
+                return snapshot.queries().visitFirst(pattern, stmt -> {
+                    read.incrementAndGet();
+                    visit.accept(stmt);
+                    return original.test(stmt);
+                });
+            }).when(queries).visitFirst(any(), any());
             StorageManager view = mock(StorageManager.class, delegatesTo(snapshot));
             when(view.queries()).thenReturn(queries);
             doAnswer(close -> {

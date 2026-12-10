@@ -5,9 +5,11 @@ import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.pattern.QueryPlan;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.PriorityQueue;
 
 /**
  * Handles sorting, binary searching, and limit/offset operations for {@link Mappings}.
@@ -127,17 +129,18 @@ public final class MappingsSorter {
     }
 
     /**
-     * Node comparator delegating to visitor if evaluator is present.
+     * Node comparator delegating to visitor if evaluator is present and the
+     * visitor overrides the default no-op {@code compare} implementation.
+     * Skipping the visitor dispatch avoids two unnecessary {@link Node#getDatatypeValue()}
+     * calls per comparison when the default visitor (which just returns {@code res}) is active.
      */
     int comparator(Node n1, Node n2) {
-        if (mappings.getEval() != null) {
+        int res = n1.compare(n2);
+        if (mappings.getEval() != null && !mappings.getEval().getVisitor().isCompareNoop()) {
             return mappings.getEval().getVisitor().compare(
-                    mappings.getEval(),
-                    n1.compare(n2),
-                    n1.getDatatypeValue(),
-                    n2.getDatatypeValue());
+                    mappings.getEval(), res, n1.getDatatypeValue(), n2.getDatatypeValue());
         }
-        return n1.compare(n2);
+        return res;
     }
 
     /**
@@ -192,30 +195,95 @@ public final class MappingsSorter {
 
     /**
      * Applies ORDER BY sorting and LIMIT/OFFSET slice.
+     * When LIMIT+OFFSET {@code <<} N, uses a bounded priority queue — O(N log K) instead
+     * of O(N log N) — which is a significant win for queries like
+     * "ORDER BY … LIMIT 20 OFFSET 20" over large intermediate result sets.
      */
     public void complete(Eval eval) {
         QueryPlan query = mappings.getQuery();
         if (query != null && !query.getOrderBy().isEmpty()) {
+            int limit  = query.getLimit();
+            int offset = Math.max(0, query.getOffset());
+            // Use bounded sort when K = limit+offset is strictly less than N:
+            // the PQ evicts the worst candidates as we scan, keeping only K.
+            if (limit < Integer.MAX_VALUE) {
+                int k = (limit <= Integer.MAX_VALUE - offset) ? limit + offset : limit;
+                if (k < mappings.size()) {
+                    boundedSort(eval, k, offset);
+                    return; // limit/offset already applied inside boundedSort
+                }
+            }
             sort(eval);
         }
         limitOffset();
     }
 
     /**
+     * Partial sort via bounded max-heap: retains the {@code k} smallest
+     * mappings (by the ORDER BY comparator), then slices off {@code offset}
+     * from the front and returns the rest (at most {@code limit} elements).
+     *
+     * <p>Complexity: O(N log k) time, O(k) extra space.
+     *
+     * <p>Tie-breaking: when two mappings compare equal under ORDER BY, the one
+     * with the higher original insertion index is evicted first, so among equals
+     * the earliest arrivals survive — matching Java's stable-sort semantics.
+     */
+    private void boundedSort(Eval eval, int k, int offset) {
+        mappings.setEval(eval);
+        final List<Mapping> src = mappings.getMappingList();
+        final int n = src.size();
+
+        // Store original indices in a max-heap (top = worst = candidate for eviction).
+        // Primary comparator: reversed ORDER BY (worst = last in final sorted output).
+        // Tie-break: higher original index is "worse" — evict later arrivals to preserve
+        //            arrival order among equals (stable-sort contract).
+        PriorityQueue<Integer> pq = new PriorityQueue<>(k + 1, (ia, ib) -> {
+            int cmp = -compare(src.get(ia), src.get(ib));
+            return cmp != 0 ? cmp : ib - ia;
+        });
+        for (int i = 0; i < n; i++) {
+            pq.offer(i);
+            if (pq.size() > k) {
+                pq.poll(); // evict the worst
+            }
+        }
+
+        // Sort survivors by (ORDER BY key ASC, original index ASC) for stable output.
+        List<Integer> indices = new ArrayList<>(pq);
+        indices.sort((ia, ib) -> {
+            int cmp = compare(src.get(ia), src.get(ib));
+            return cmp != 0 ? cmp : ia - ib;
+        });
+
+        // Apply offset and write back (collect before clearing since dest == src).
+        int from = Math.min(offset, indices.size());
+        List<Mapping> result = new ArrayList<>(indices.size() - from);
+        for (int i = from; i < indices.size(); i++) result.add(src.get(indices.get(i)));
+        src.clear();
+        src.addAll(result);
+
+        mappings.setEval(null);
+    }
+
+    /**
      * Truncates mappings based on query OFFSET and LIMIT.
+     * Uses subList().clear() to avoid O(offset × N) ArrayList shifting.
      */
     public void limitOffset() {
         QueryPlan query = mappings.getQuery();
         if (query == null) {
             return;
         }
-        if (query.getOffset() > 0) {
-            for (int i = 0; i < query.getOffset() && mappings.size() > 0; i++) {
-                mappings.remove(0);
-            }
+        List<Mapping> dest = mappings.getMappingList();
+        int offset = query.getOffset();
+        if (offset > 0 && !dest.isEmpty()) {
+            int skip = Math.min(offset, dest.size());
+            dest.subList(0, skip).clear(); // O(N-skip), single array shift
         }
-        while (mappings.size() > query.getLimit()) {
-            mappings.remove(mappings.size() - 1);
+        int limit = query.getLimit();
+        if (dest.size() > limit) {
+            dest.subList(limit, dest.size()).clear(); // O(1) for ArrayList trim
         }
     }
 

@@ -43,6 +43,14 @@ abstract class AbstractCoreseQuery<T> implements Query<T> {
         this.preparedPlan = executor.prepare(queryString, parsedQuery);
     }
 
+    /** Accepts a pre-built plan from a connection-level cache, skipping re-parsing and re-compilation. */
+    protected AbstractCoreseQuery(String queryString, Runnable executionGuard, SparqlQueryExecutor executor, PreparedQueryPlan preparedPlan) {
+        this.queryString = Objects.requireNonNull(queryString, "queryString");
+        this.executionGuard = Objects.requireNonNull(executionGuard, "executionGuard");
+        this.executor = Objects.requireNonNull(executor, "executor");
+        this.preparedPlan = Objects.requireNonNull(preparedPlan, "preparedPlan");
+    }
+
     /** Returns this prepared query's compilation cache, never shared with another prepared query. */
     protected final PreparedQueryPlan preparedPlan() {
         return preparedPlan;

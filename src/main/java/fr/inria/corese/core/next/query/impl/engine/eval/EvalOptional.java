@@ -10,8 +10,10 @@ import fr.inria.corese.core.next.query.impl.engine.solution.Memory;
 import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.spi.Environment;
 import fr.inria.corese.core.next.query.impl.engine.spi.Producer;
+import fr.inria.corese.core.next.query.impl.engine.storage.StorageManagerProducer;
 
 import java.util.Iterator;
+import java.util.List;
 
 import static fr.inria.corese.core.next.query.impl.engine.eval.Eval.STOP;
 
@@ -52,6 +54,34 @@ public class EvalOptional {
     int eval(Producer p, Node graphNode, Exp exp, Mappings data, Stack stack, int n) {
         int backtrack = n - 1;
         Memory env = engine.getMemory();
+        Exp rest = exp.rest();
+
+        // Full-streaming fast paths: when the left side (exp.first()) is a pure BGP,
+        // stream it directly into Memory — avoiding Mapping allocation for every left row.
+        // Eligibility pre-checks: StorageManagerProducer, no diagnostics, no inscope filter, not postponed.
+        if (p instanceof StorageManagerProducer smpFull
+                && !smpFull.hasDiagnostics()
+                && exp.getInscopeFilter() == null
+                && !exp.isPostpone()
+                && smpFull.isEligibleForPureBGPStreaming(exp.first())) {
+
+            List<Node> fromFull = getQuery().getFrom(graphNode);
+
+            if (smpFull.isEligibleForPureBGPStreaming(rest)) {
+                // FP-B: left=pure BGP, right=pure BGP → both sides streaming, zero intermediate Mapping allocations.
+                return evalOptionalBothStreaming(smpFull, p, graphNode, exp, stack, n, env, fromFull, rest);
+            }
+
+            if (rest.isOptional()
+                    && rest.getInscopeFilter() == null
+                    && !rest.isPostpone()
+                    && smpFull.isEligibleForPureBGPStreaming(rest.first())
+                    && smpFull.isEligibleForPureBGPStreaming(rest.rest())) {
+                // FP-N: left=pure BGP, right={pure-BGP OPTIONAL {pure-BGP}} → 3-level streaming.
+                // Covers patterns like: ?person :name ?n . OPTIONAL { ?person :birth ?b . OPTIONAL { ?person :death ?d . }}
+                return evalOptionalFullStreamingNestedRight(smpFull, p, graphNode, exp, stack, n, env, fromFull, rest);
+            }
+        }
 
         Mappings map1 = engine.subEval(p, graphNode, null, exp.first(), exp, data);
         if (isStop()) {
@@ -61,8 +91,20 @@ public class EvalOptional {
             return backtrack;
         }
 
+        // Streaming fast path: when the OPTIONAL right side is a pure-BGP with no filters and no
+        // nested OPTIONAL expressions, skip map2 materialization and Mapping.merge() allocations.
+        // Push each left mapping into Memory, stream right results directly into Memory at the same
+        // stack level n using visitFirst index probes (shared variable already bound → S+P lookup),
+        // then invoke engine.eval without creating intermediate merge Mapping objects.
+        if (p instanceof StorageManagerProducer smp
+                && !smp.hasDiagnostics()
+                && exp.getInscopeFilter() == null
+                && !exp.isPostpone()
+                && smp.isEligibleForPureBGPStreaming(rest)) {
+            return evalOptionalStreaming(smp, p, graphNode, stack, n, map1, env, rest);
+        }
+
         Mappings map2;
-        Exp rest = exp.rest();
         MappingSet set1 = new MappingSet(map1);
         Mappings map = set1.prepareMappingsRest(rest);
 
@@ -190,6 +232,133 @@ public class EvalOptional {
             }
         }
         return true;
+    }
+
+    /**
+     * FP-B: Both left and right sides are pure filter-free BGPs.
+     *
+     * <p>Streams the left BGP directly into Memory (no {@link Mapping} allocation per left row),
+     * then for each left result probes the right BGP in the same Memory environment.
+     * If no right match exists the left-only binding is emitted (OPTIONAL semantics).</p>
+     */
+    private int evalOptionalBothStreaming(StorageManagerProducer smp, Producer p,
+            Node graphNode, Exp exp, Stack stack, int n, Memory env,
+            List<Node> from, Exp rest) {
+        int[] backtrack = {n - 1};
+        smp.forEachBGPSolutionIntoMemory(graphNode, from, exp.first(), env, n, () -> {
+            if (isStop()) return true;
+            int[] rightSuc = {0};
+            smp.forEachBGPSolutionIntoMemory(graphNode, from, rest, env, n, () -> {
+                rightSuc[0]++;
+                backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                return backtrack[0] < n;
+            });
+            if (rightSuc[0] > 0 && backtrack[0] < n) return true;
+            if (rightSuc[0] == 0) {
+                backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                return backtrack[0] < n;
+            }
+            return false;
+        });
+        if (isStop()) return STOP;
+        return backtrack[0];
+    }
+
+    /**
+     * FP-N: Left side is a pure BGP; right side is {@code {pureBGP1 OPTIONAL {pureBGP2}}}.
+     *
+     * <p>Three-level streaming: streams the left BGP, then for each left result streams
+     * {@code pureBGP1} (optional outer), then for each of those results streams {@code pureBGP2}
+     * (optional inner). All three levels are probed directly in Memory — zero intermediate
+     * {@link Mapping} allocations. OPTIONAL semantics are preserved at each level.</p>
+     *
+     * <p>Typical use case: nested optional person attributes, e.g.
+     * {@code ?person :name ?n . OPTIONAL { ?person :birth ?b . OPTIONAL { ?person :death ?d . }}}</p>
+     */
+    private int evalOptionalFullStreamingNestedRight(StorageManagerProducer smp, Producer p,
+            Node graphNode, Exp exp, Stack stack, int n, Memory env,
+            List<Node> from, Exp nestedOpt) {
+        int[] backtrack = {n - 1};
+        Exp innerLeft = nestedOpt.first();
+        Exp innerRight = nestedOpt.rest();
+        smp.forEachBGPSolutionIntoMemory(graphNode, from, exp.first(), env, n, () -> {
+            if (isStop()) return true;
+            int[] outerSuc = {0};
+            smp.forEachBGPSolutionIntoMemory(graphNode, from, innerLeft, env, n, () -> {
+                outerSuc[0]++;
+                int[] innerSuc = {0};
+                smp.forEachBGPSolutionIntoMemory(graphNode, from, innerRight, env, n, () -> {
+                    innerSuc[0]++;
+                    backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                    return backtrack[0] < n;
+                });
+                if (innerSuc[0] > 0 && backtrack[0] < n) return true;
+                if (innerSuc[0] == 0) {
+                    backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                    return backtrack[0] < n;
+                }
+                return false;
+            });
+            if (outerSuc[0] > 0 && backtrack[0] < n) return true;
+            if (outerSuc[0] == 0) {
+                backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                return backtrack[0] < n;
+            }
+            return false;
+        });
+        if (isStop()) return STOP;
+        return backtrack[0];
+    }
+
+    /**
+     * Streaming OPTIONAL evaluation for pure-BGP, filter-free right sides.
+     *
+     * <p>For each left mapping in {@code map1}: pushes it into Memory at stack level {@code n},
+     * streams the right-side BGP solutions directly into Memory via
+     * {@link StorageManagerProducer#forEachBGPSolutionIntoMemory} (Memory serves as the outer
+     * lookup environment so shared variables resolve to index probes), then calls
+     * {@link Eval#eval} once per combined solution. If no right-side solution matches, the
+     * left-only mapping is emitted (standard OPTIONAL semantics). No {@link Mapping#merge}
+     * objects or right-side {@link Mappings} collection are allocated.</p>
+     */
+    private int evalOptionalStreaming(StorageManagerProducer smp, Producer p,
+            Node graphNode, Stack stack, int n,
+            Mappings map1, Memory env, Exp rest) {
+        int[] backtrack = {n - 1};
+        List<Node> from = getQuery().getFrom(graphNode);
+
+        for (Mapping m1 : map1) {
+            if (isStop()) return STOP;
+            if (!env.push(m1, n)) continue;
+
+            int[] nbsuc = {0};
+            smp.forEachBGPSolutionIntoMemory(graphNode, from, rest, env, n, () -> {
+                nbsuc[0]++;
+                backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                return backtrack[0] < n; // stop if early-stop (LIMIT/STOP) requested
+            });
+
+            // Only propagate early-stop if the lambda was actually invoked (nbsuc > 0).
+            // When nbsuc == 0 the lambda was never called so backtrack[0] still holds the
+            // previous iteration's value (or the initial n-1), which must not be misread
+            // as an early-stop signal from the right-side streaming.
+            if (nbsuc[0] > 0 && backtrack[0] < n) {
+                env.pop(m1);
+                return backtrack[0];
+            }
+
+            if (nbsuc[0] == 0) {
+                // No right-side match: emit left-only result (OPTIONAL semantics)
+                backtrack[0] = engine.eval(p, graphNode, stack, n + 1);
+                if (backtrack[0] < n) {
+                    env.pop(m1);
+                    return backtrack[0];
+                }
+            }
+
+            env.pop(m1);
+        }
+        return backtrack[0];
     }
 
     QueryPlan getQuery() {

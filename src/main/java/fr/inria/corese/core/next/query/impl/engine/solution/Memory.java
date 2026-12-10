@@ -98,7 +98,7 @@ public class Memory implements Environment {
         return getEval().getVisitor();
     }
 
-    void setGroup(Mappings lm) {
+    public void setGroup(Mappings lm) {
         group = lm;
     }
 
@@ -180,7 +180,7 @@ public class Memory implements Environment {
         return this;
     }
 
-    void start() {
+    public void start() {
         nbEdge = 0;
         nbNode = 0;
         for (int i = 0; i < nbNodes.length; i++) {

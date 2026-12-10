@@ -50,6 +50,18 @@ class SparqlQueryExecutorTest extends PipelineTestSupport {
                 throw failure;
             })).onClose(() -> closed.set(true));
         }).when(queries).find(any());
+        doAnswer(invocation -> {
+            if (!duringIteration) {
+                throw failure;
+            }
+            java.util.function.Predicate<Statement> visitor = invocation.getArgument(1);
+            Statement first = valueFactory.createStatement(iri(ALICE), iri(KNOWS), iri(BOB));
+            try (var stream = Stream.concat(Stream.of(first), Stream.<Statement>generate(() -> {
+                throw failure;
+            })).onClose(() -> closed.set(true))) {
+                return stream.anyMatch(visitor);
+            }
+        }).when(queries).visitFirst(any(), any());
         StorageManager failing = mock(StorageManager.class, delegatesTo(storage));
         when(failing.queries()).thenReturn(queries);
         doThrow(UnsupportedOperationException.class).when(failing).openReadSnapshot();

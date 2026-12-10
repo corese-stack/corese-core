@@ -215,7 +215,6 @@ final class TripleIndex {
 
     /**
      * Interns a captured RDF value in the batch-private dictionary.
-     *
      * The staging dictionary must already be initialized.
      *
      * @param value non-null captured RDF value
@@ -554,12 +553,23 @@ final class TripleIndex {
 
         final TermKey secondKey = second == null ? null : new TermKey(second);
         final TermKey thirdKey = third == null ? null : new TermKey(third);
-        for (var branch : selected(roots, order.first(pattern))) {
-            if (branch.visitMatching(secondKey,
-                    entry -> entry instanceof Leaf leaf ? leaf.visitMatching(thirdKey, visitor)
-                            : (thirdKey == null || thirdKey.matches(order.third((Statement) entry)))
-                                    && visitor.test((Statement) entry))) {
-                return true;
+        // Extract the entry test once to avoid a new lambda allocation per branch in wildcard scans.
+        final Predicate<Object> entryTest = entry -> entry instanceof Leaf leaf ? leaf.visitMatching(thirdKey, visitor)
+                : (thirdKey == null || thirdKey.matches(order.third((Statement) entry)))
+                        && visitor.test((Statement) entry);
+
+        final Value first = order.first(pattern);
+        if (first == null) {
+            for (final Branch branch : roots.values()) {
+                if (branch.visitMatching(secondKey, entryTest)) {
+                    return true;
+                }
+            }
+        } else {
+            // Direct lookup avoids new TermKey(first) + List.of() allocations from selected().
+            final Branch branch = ((DenseTermTable<Branch>) roots).get(first, TermKey.structuralHash(first));
+            if (branch != null) {
+                return branch.visitMatching(secondKey, entryTest);
             }
         }
         return false;
@@ -579,13 +589,23 @@ final class TripleIndex {
             final Predicate<Statement> visitor) {
         final TermKey secondKey = second(subject, predicate, object);
         final TermKey thirdKey = third(subject, predicate, object);
+        // Extract the entry test once to avoid a new lambda allocation per branch in wildcard scans.
+        final Predicate<Object> entryTest = entry -> entry instanceof Leaf leaf ? leaf.visitMatching(thirdKey, visitor)
+                : (thirdKey == null || thirdKey.matches(order.third((Statement) entry)))
+                        && visitor.test((Statement) entry);
 
-        for (var branch : selected(roots, first(subject, predicate, object))) {
-            if (branch.visitMatching(secondKey,
-                    entry -> entry instanceof Leaf leaf ? leaf.visitMatching(thirdKey, visitor)
-                            : (thirdKey == null || thirdKey.matches(order.third((Statement) entry)))
-                                    && visitor.test((Statement) entry))) {
-                return true;
+        final TermKey firstKey = first(subject, predicate, object);
+        if (firstKey == null) {
+            for (final Branch branch : roots.values()) {
+                if (branch.visitMatching(secondKey, entryTest)) {
+                    return true;
+                }
+            }
+        } else {
+            // Direct lookup avoids List.of() allocation from selected().
+            final Branch branch = roots.get(firstKey);
+            if (branch != null) {
+                return branch.visitMatching(secondKey, entryTest);
             }
         }
         return false;

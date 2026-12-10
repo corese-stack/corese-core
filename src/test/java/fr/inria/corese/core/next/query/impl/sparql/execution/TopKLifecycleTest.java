@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -67,6 +68,14 @@ class TopKLifecycleTest {
                 if (closingFailure.get() != null) throw closingFailure.get();
             });
         }).when(reads).find(any());
+        doAnswer(call -> {
+            Predicate<Statement> original = call.getArgument(1);
+            return snapshot.queries().visitFirst(call.getArgument(0), stmt -> {
+                read.incrementAndGet();
+                visit.accept(stmt);
+                return original.test(stmt);
+            });
+        }).when(reads).visitFirst(any(), any());
         StorageManager view = mock(StorageManager.class, delegatesTo(snapshot));
         when(view.queries()).thenReturn(reads);
         doAnswer(call -> {

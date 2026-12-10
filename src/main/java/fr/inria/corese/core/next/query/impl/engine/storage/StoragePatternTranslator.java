@@ -46,12 +46,24 @@ final class StoragePatternTranslator {
      */
     record ContextSelection(List<Resource> contexts, boolean noMatch) {
 
+        // Cached singletons and arrays for the two hot common cases
+        // (default graph, all contexts).  contextsArray() returns these directly
+        // instead of calling toArray() on every translateEdge invocation.
+        private static final Resource[] DEFAULT_CONTEXT_ARRAY = {null};
+        private static final Resource[] ALL_CONTEXTS_ARRAY = new Resource[0];
+        private static final ContextSelection DEFAULT_CONTEXT_INSTANCE =
+                new ContextSelection(Collections.singletonList(null), false);
+        private static final ContextSelection ALL_CONTEXTS_INSTANCE =
+                new ContextSelection(List.of(), false);
+        private static final ContextSelection EMPTY_RESULT_INSTANCE =
+                new ContextSelection(List.of(), true);
+
         static ContextSelection of(List<Resource> contexts) {
             return new ContextSelection(List.copyOf(contexts), false);
         }
 
         static ContextSelection allContexts() {
-            return of(List.of());
+            return ALL_CONTEXTS_INSTANCE;
         }
 
         /**
@@ -61,14 +73,18 @@ final class StoragePatternTranslator {
          * default-graph sentinel: it matches only statements whose stored context is {@code null}.</p>
          */
         static ContextSelection defaultContext() {
-            return new ContextSelection(Collections.singletonList(null), false);
+            return DEFAULT_CONTEXT_INSTANCE;
         }
 
         static ContextSelection emptyResult() {
-            return new ContextSelection(List.of(), true);
+            return EMPTY_RESULT_INSTANCE;
         }
 
         Resource[] contextsArray() {
+            // Avoid toArray() allocation for the two singletons that account for the
+            // vast majority of calls in queries without explicit FROM/GRAPH clauses.
+            if (this == DEFAULT_CONTEXT_INSTANCE) return DEFAULT_CONTEXT_ARRAY;
+            if (this == ALL_CONTEXTS_INSTANCE)    return ALL_CONTEXTS_ARRAY;
             return contexts.toArray(Resource[]::new);
         }
     }

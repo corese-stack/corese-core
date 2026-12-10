@@ -79,6 +79,22 @@ public interface Producer {
         return false;
     }
 
+    /**
+     * Filter-aware variant of called when the EXISTS pattern
+     * contains FILTER expressions alongside triple patterns. The {@code filterCallback}
+     * is invoked with the final binding environment after all triple patterns in the
+     * BGP are satisfied, so filter expressions can be evaluated in the context of the
+     * complete solution. Returns {@code null} if the fast path is unavailable for this
+     * pattern (e.g., contains OPTIONAL, UNION, or property paths).
+     *
+     * @param filterCallback predicate evaluating all FILTER constraints; {@code null} means no filters
+     * @return Boolean result, or null if fast-path is unavailable for this pattern
+     */
+    default Boolean tryBGPExists(Node graphNode, List<Node> from, Exp pattern, Environment env,
+            java.util.function.Predicate<Environment> filterCallback) {
+        return null; // not supported by default
+    }
+
     /** Releases an edge traversal, including when KGRAM leaves it before exhaustion. */
     default void closeEdges(Iterable<Edge> edges) {
         // Most producers return in-memory collections without owned resources.

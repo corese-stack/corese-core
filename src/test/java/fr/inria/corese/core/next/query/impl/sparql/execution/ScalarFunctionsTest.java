@@ -85,7 +85,12 @@ class ScalarFunctionsTest {
             "REGEX('#', '#', 'x')", "REGEX('ab', 'a b', 'x')",
             "xsd:integer(' 12 ') = 12", "ABS(' 12 '^^xsd:integer) = 12",
             "xsd:boolean(' true '^^xsd:boolean)", "xsd:string(' false '^^xsd:boolean) = 'false'",
-            "xsd:integer(1E23) = 99999999999999991611392"
+            "xsd:integer(1E23) = 99999999999999991611392",
+            // xsd:decimal(STR(x)) where x has a custom datatype — exercises the STR peephole
+            // for non-numeric typed literals (e.g. bsbm:USD); before the fix this re-evaluated
+            // STR(x) a second time via context.required().
+            "xsd:decimal(STR(STRDT('123.45', <http://example.org/custom>))) = 123.45",
+            "xsd:decimal(STR(STRDT('0.00', <http://example.org/custom>))) = 0"
     })
     void evaluatesScalar(String expression) {
         var value = (Literal) evaluate("(" + expression + " AS ?actual)").getValue("actual");
