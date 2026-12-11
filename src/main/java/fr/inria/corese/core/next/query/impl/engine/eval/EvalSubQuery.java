@@ -1,5 +1,6 @@
 package fr.inria.corese.core.next.query.impl.engine.eval;
 
+import fr.inria.corese.core.next.query.impl.engine.event.ProcessVisitorDefault;
 import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.pattern.QueryPlan;
@@ -33,8 +34,19 @@ final class EvalSubQuery {
         engine.getVisitor().start(subQuery);
 
         Eval ev = engine.copy(engine.copyMemory(env, engine.getQuery(), subQuery, null), p, engine.getEvaluator(), false);
-        Mappings lMap = ev.eval(graphNode, subQuery, null, engine.selectQueryMappings(data));
 
+        // Streaming fast path: when the outer visitor is the no-op default and the subquery
+        // has no aggregation, deliver each result directly into the outer push/eval/pop loop
+        // without materialising lMap. Aggregated subqueries (GROUP BY / aggregate functions)
+        // are excluded because their results bypass resultConsumer via streamingAccumulator,
+        // making the consumer path unsafe for pre-aggregation rows.
+        if (engine.getVisitor() instanceof ProcessVisitorDefault
+                && subQuery.getGroupBy().isEmpty()
+                && !subQuery.isAggregate()) {
+            return evalStreaming(ev, p, graphNode, subQuery, data, stack, n);
+        }
+
+        Mappings lMap = ev.eval(graphNode, subQuery, null, engine.selectQueryMappings(data));
         engine.getVisitor().query(engine, engine.getGraphNode(graphNode), exp, lMap);
         engine.getVisitor().finish(lMap);
 
@@ -54,6 +66,42 @@ final class EvalSubQuery {
         }
 
         return backtrack;
+    }
+
+    /**
+     * Streaming subquery evaluation: sets a consumer on {@code ev} so each result
+     * is processed inline — no {@link Mappings} list is built. Stops the inner eval
+     * immediately when the outer eval signals early-stop (LIMIT / STOP).
+     *
+     * <p>Only called for non-aggregated subqueries (no GROUP BY, no aggregate
+     * functions), so every result flows through {@code resultConsumer} via
+     * {@link Eval#store(Mapping)} without any residual in {@code ev.getResults()}.</p>
+     */
+    private int evalStreaming(Eval ev, Producer p, Node graphNode,
+            QueryPlan subQuery, Mappings data, Stack stack, int n) {
+        int[] backtrack = {n - 1};
+        boolean[] earlyStop = {false};
+
+        ev.setResultConsumer(map -> {
+            if (earlyStop[0] || engine.getState().isStopped()) return;
+            boolean bmatch = push(subQuery, map, n);
+            if (bmatch) {
+                int bt = engine.eval(p, graphNode, stack, n + 1);
+                pop(subQuery, map);
+                if (bt < n) {
+                    backtrack[0] = bt;
+                    earlyStop[0] = true;
+                    ev.finish(); // propagate early-stop into the inner eval
+                } else {
+                    backtrack[0] = bt;
+                }
+            }
+        });
+
+        ev.eval(graphNode, subQuery, null, engine.selectQueryMappings(data));
+
+        if (engine.getState().isStopped()) return STOP;
+        return backtrack[0];
     }
 
     private boolean push(QueryPlan subQuery, Mapping res, int n) {
