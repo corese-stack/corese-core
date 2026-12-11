@@ -100,6 +100,9 @@ public final class Eval implements ExpType {
     // Streaming GROUP BY accumulator: when non-null, store() feeds rows here instead
     // of materialising a Mapping, and aggregate() is skipped after the BGP completes.
     private StreamingGroupAccumulator streamingAccumulator;
+    // Streaming subquery consumer: when non-null, each stored Mapping is delivered
+    // here instead of being added to results, enabling push-based subquery evaluation.
+    private java.util.function.Consumer<Mapping> resultConsumer;
     // return only select variables in Mapping
     boolean optim = true;
     // Edge and Node producer
@@ -1279,6 +1282,12 @@ public final class Eval implements ExpType {
 
     void store(Mapping ans) {
         if (ans != null && acceptable(ans)) {
+            if (resultConsumer != null) {
+                // Streaming subquery path: deliver directly to the outer consumer
+                // without materialising into the result list.
+                resultConsumer.accept(ans);
+                return;
+            }
             boolean b = true;
             if (!isSubEval) {
                 b = getVisitor().distinct(this, getQuery(), ans);
@@ -1341,6 +1350,10 @@ public final class Eval implements ExpType {
         state.setStopped(stopped);
     }
 
+    /** Sets a streaming consumer that receives each result instead of materialising into the result list. */
+    public void setResultConsumer(java.util.function.Consumer<Mapping> consumer) {
+        this.resultConsumer = consumer;
+    }
 
 
 

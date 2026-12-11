@@ -68,6 +68,37 @@ final class EvalMinus {
             Predicate<Environment> filterCb = minusFilters.isEmpty() ? null
                     : (fe) -> evalMinusFilters(minusFilters, fe, p);
 
+            // FP-1: global hash anti-join (preferred when eligible).
+            // Scans the right side once to collect the excluded values for the shared variable,
+            // then checks each left binding against the set in O(1).  This mirrors what
+            // FILTER NOT EXISTS does via buildAntiJoinSet() / collectBGPSharedValues(): one
+            // sequential right-side scan is more cache-friendly than N per-binding index lookups.
+            Set<Node> excluded = new HashSet<>();
+            if (smp.collectBGPSharedValues(graphNode, from, rest, engine.getQuery(), sv, excluded, filterCb)) {
+                if (logger.isTraceEnabled()) {
+                    logger.trace("MINUS FP-1 (global anti-join): shared-var={} excluded-size={} filters={}",
+                            sv, excluded.size(), minusFilters.size());
+                }
+                engine.getVisitor().minus(engine, engine.getGraphNode(graphNode), exp, null, null);
+                int[] bt = {n - 1};
+                boolean leftEligible = smp.forEachBGPSolution(graphNode, from, exp.first(), engine.getQuery(), map -> {
+                    if (engine.getState().isStopped()) {
+                        bt[0] = STOP;
+                        return true;
+                    }
+                    Node leftVal = map.getNodeValue(sv);
+                    if (excluded.contains(leftVal)) return false;
+                    if (!env.push(map, n)) return false;
+                    bt[0] = engine.eval(p, graphNode, stack, n + 1);
+                    env.pop(map);
+                    return bt[0] < n;
+                });
+                if (leftEligible) return bt[0];
+                if (logger.isDebugEnabled()) {
+                    logger.debug("MINUS FP-1 skip: left side not eligible for streaming");
+                }
+            }
+
             // FP-2: per-binding EXISTS fast path.
             // For each left binding, call tryBGPExists with the shared variable already bound.
             // The storage POS index then targets only the triples relevant to that specific binding
@@ -112,47 +143,14 @@ final class EvalMinus {
                 }
                 if (leftEligible) {
                     if (logger.isTraceEnabled()) {
-                        logger.trace("MINUS/NOT-EXISTS FP-2 (per-binding EXISTS): shared-var={} filters={}",
+                        logger.trace("MINUS FP-2 (per-binding EXISTS): shared-var={} filters={}",
                                 sv, minusFilters.size());
                     }
                     engine.getVisitor().minus(engine, engine.getGraphNode(graphNode), exp, null, null);
                     return bt[0];
                 }
                 if (logger.isDebugEnabled()) {
-                    logger.debug("MINUS/NOT-EXISTS FP-2 skip: left side not eligible for forEachBGPSolution");
-                }
-            }
-
-            // FP-1: global hash anti-join fallback for right sides that do not pass
-            // isEligibleForBGPStreaming (e.g. OPTIONAL inside MINUS, rare in practice).
-            // Builds the exclusion set once from a full right-side scan and filters in O(1).
-            Set<Node> excluded = new HashSet<>();
-            if (smp.collectBGPSharedValues(graphNode, from, rest, engine.getQuery(), sv, excluded, filterCb)) {
-                if (logger.isTraceEnabled()) {
-                    logger.trace("MINUS/NOT-EXISTS FP-1 (both-sides streaming): shared-var={} excluded-size={} filters={}",
-                            sv, excluded.size(), minusFilters.size());
-                }
-                engine.getVisitor().minus(engine, engine.getGraphNode(graphNode), exp, null, null);
-                int[] bt = {n - 1};
-                boolean leftEligible = smp.forEachBGPSolution(graphNode, from, exp.first(), engine.getQuery(), map -> {
-                    if (engine.getState().isStopped()) {
-                        bt[0] = STOP;
-                        return true;
-                    }
-                    Node leftVal = map.getNodeValue(sv);
-                    if (excluded.contains(leftVal)) return false;
-                    if (!env.push(map, n)) return false;
-                    bt[0] = engine.eval(p, graphNode, stack, n + 1);
-                    env.pop(map);
-                    return bt[0] < n;
-                });
-                if (leftEligible) return bt[0];
-                if (logger.isDebugEnabled()) {
-                    logger.debug("MINUS/NOT-EXISTS FP-1 skip: left side not a pure BGP");
-                }
-            } else {
-                if (logger.isDebugEnabled()) {
-                    logger.debug("MINUS/NOT-EXISTS FP-1 skip: right side not eligible for collectBGPSharedValues");
+                    logger.debug("MINUS FP-2 skip: left side not eligible for forEachBGPSolution");
                 }
             }
             // Fall through to subEval-based path.
