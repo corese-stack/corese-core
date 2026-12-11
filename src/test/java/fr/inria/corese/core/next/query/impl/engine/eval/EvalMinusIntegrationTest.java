@@ -1,6 +1,7 @@
 package fr.inria.corese.core.next.query.impl.engine.eval;
 
 import fr.inria.corese.core.next.query.Repositories;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.stream.Collectors;
@@ -20,12 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class EvalMinusIntegrationTest {
 
-    // -------------------------------------------------------------------------
-    // 0 shared variables — SPARQL semantics: all left rows pass through
-    // -------------------------------------------------------------------------
-
-    /** No variables in common: MINUS has no effect — all left rows are returned. */
     @Test
+    @DisplayName("0 shared vars: MINUS has no effect — all left rows pass through")
     void zeroSharedVars_allLeftRowsPass() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -41,8 +38,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** No variables in common, right side empty: all left rows still pass. */
     @Test
+    @DisplayName("0 shared vars, empty right: all left rows still pass")
     void zeroSharedVars_emptyRightSide() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { <urn:s0> <urn:type> <urn:X> . }");
@@ -54,12 +51,9 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 1 shared variable — FP-2 per-binding EXISTS fast path
-    // -------------------------------------------------------------------------
 
-    /** Shared var ?s: subjects that appear in the right BGP are excluded. */
     @Test
+    @DisplayName("1 shared var: subjects appearing in the right BGP are excluded")
     void oneSharedVar_excludesMatchingSubjects() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -81,8 +75,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** Right side empty → no exclusions, all left rows returned. */
     @Test
+    @DisplayName("1 shared var, empty right: no exclusions — all left rows returned")
     void oneSharedVar_emptyRightSide_allPass() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -96,8 +90,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** Right side matches all left subjects → empty result. */
     @Test
+    @DisplayName("1 shared var, right matches all: all subjects excluded → empty result")
     void oneSharedVar_rightMatchesAll_emptyResult() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -111,8 +105,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** MINUS with FILTER on the right side: only subjects where right FILTER holds are excluded. */
     @Test
+    @DisplayName("1 shared var + FILTER on right: only subjects where FILTER holds are excluded")
     void oneSharedVar_rightWithFilter_selectiveExclusion() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -134,12 +128,9 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 2+ shared variables
-    // -------------------------------------------------------------------------
 
-    /** Two shared variables: exact pair must match to be excluded. */
     @Test
+    @DisplayName("2 shared vars: only the exact (s, o) pair matching the right side is excluded")
     void twoSharedVars_exactPairExclusion() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
@@ -164,12 +155,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Edge cases
-    // -------------------------------------------------------------------------
-
-    /** Empty left side → empty result regardless of right side. */
     @Test
+    @DisplayName("Empty left side: empty result regardless of right side content")
     void emptyLeftSide_emptyResult() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { <urn:r> <urn:other> <urn:y> . }");
@@ -181,8 +168,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** Both sides empty → empty result. */
     @Test
+    @DisplayName("Both sides empty: empty result")
     void bothSidesEmpty_emptyResult() {
         try (var repo = Repositories.create()) {
             try (var result = repo.select(
@@ -192,8 +179,8 @@ class EvalMinusIntegrationTest {
         }
     }
 
-    /** LIMIT on a MINUS query is respected. */
     @Test
+    @DisplayName("LIMIT on MINUS query: result count is capped at the requested limit")
     void oneSharedVar_limitIsRespected() {
         try (var repo = Repositories.create()) {
             repo.update("INSERT DATA { " +
