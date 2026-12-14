@@ -122,6 +122,73 @@ class EvalSubQueryStreamingTest {
     }
 
 
+    // -------------------------------------------------------------------------
+    // Subqueries with LIMIT / ORDER BY / DISTINCT — must NOT use streaming path
+    // (regression guards for W3C sq11 / sq14 test failures)
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Inner LIMIT: subquery LIMIT N is respected — outer receives at most N rows")
+    void streamingSubQuery_innerLimitIsRespected() {
+        try (var repo = Repositories.create()) {
+            repo.update("INSERT DATA { " +
+                    "<urn:o1> a <urn:Order> ; <urn:hasItem> [ <http://www.w3.org/2000/01/rdf-schema#label> \"item1\" ] . " +
+                    "<urn:o2> a <urn:Order> ; <urn:hasItem> [ <http://www.w3.org/2000/01/rdf-schema#label> \"item2\" ] . " +
+                    "<urn:o3> a <urn:Order> ; <urn:hasItem> [ <http://www.w3.org/2000/01/rdf-schema#label> \"item3\" ] . }");
+
+            // sq11-style: outer joins on ?O from an inner LIMIT 2 subquery
+            try (var result = repo.select(
+                    "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> " +
+                    "SELECT ?L WHERE { " +
+                    "  ?O <urn:hasItem> [ rdfs:label ?L ] . " +
+                    "  { SELECT ?O WHERE { ?O a <urn:Order> } ORDER BY ?O LIMIT 2 } " +
+                    "} ORDER BY ?L")) {
+                long count = result.stream().count();
+                assertEquals(2, count, "Inner LIMIT 2 must restrict outer to 2 rows (sq11 pattern)");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Inner ORDER BY + LIMIT: subquery delivers sorted and capped rows to outer query")
+    void streamingSubQuery_innerOrderByLimitDeliversSortedRows() {
+        try (var repo = Repositories.create()) {
+            repo.update("INSERT DATA { " +
+                    "<urn:p1> a <urn:Person> ; <http://xmlns.com/foaf/0.1/name> \"Charlie\" ; <urn:home> <urn:h1> . " +
+                    "<urn:p2> a <urn:Person> ; <http://xmlns.com/foaf/0.1/name> \"Alice\"   ; <urn:home> <urn:h2> . " +
+                    "<urn:p3> a <urn:Person> ; <http://xmlns.com/foaf/0.1/name> \"Bob\"     ; <urn:home> <urn:h3> . }");
+
+            // sq14-style: outer needs exactly the first 2 persons sorted by name
+            try (var result = repo.select(
+                    "PREFIX foaf: <http://xmlns.com/foaf/0.1/> " +
+                    "SELECT ?person ?name WHERE { " +
+                    "  { SELECT ?person ?name WHERE { ?person a <urn:Person> ; foaf:name ?name } " +
+                    "    ORDER BY ?name LIMIT 2 } " +
+                    "  ?person <urn:home> ?home }")) {
+                long count = result.stream().count();
+                assertEquals(2, count, "Inner ORDER BY … LIMIT 2 must yield exactly 2 rows to outer (sq14 pattern)");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Inner DISTINCT: subquery DISTINCT deduplicates before delivering to outer query")
+    void streamingSubQuery_innerDistinctDeduplicates() {
+        try (var repo = Repositories.create()) {
+            repo.update("INSERT DATA { " +
+                    "<urn:s1> <urn:p> <urn:a> . " +
+                    "<urn:s1> <urn:p> <urn:b> . " +
+                    "<urn:s2> <urn:p> <urn:c> . }");
+
+            // Without DISTINCT the inner subquery would produce s1 twice; with DISTINCT it appears once
+            try (var result = repo.select(
+                    "SELECT ?s WHERE { { SELECT DISTINCT ?s WHERE { ?s <urn:p> ?o } } }")) {
+                long count = result.stream().count();
+                assertEquals(2, count, "Inner DISTINCT must deduplicate s1 — outer must see exactly 2 rows");
+            }
+        }
+    }
+
     @Test
     @DisplayName("Row count consistency: streaming subquery and equivalent direct BGP return the same count")
     void streamingSubQuery_rowCountMatchesDirectBgp() {

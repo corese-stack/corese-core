@@ -122,10 +122,9 @@ public final class MappingSet {
 
     /**
      * return Mapping in map2 potential compatible with m in map1 for optional
-     * If common variables are bound in every Mapping,
-     * find potential compatible Mapping by dichotomy and iterate
-     * else return all Mappings
-     * PRAGMA: if isBound, map2 has been sorted by start() above
+     * If common variables are bound in every Mapping, use the hash index built
+     * by {@link #start()}; otherwise return all mappings for compatibility checks.
+     * PRAGMA: if isBound, start() has built a hash index for all common variables.
      */
     public Iterable<Mapping> getCandidateMappings(Mapping m) {
         if (hashIndex != null) {
@@ -152,7 +151,10 @@ public final class MappingSet {
             return false;
         } else {
             if (isBound) {
-                // check map compatible by dichotomy in map2
+                if (hashIndex != null) {
+                    Node key = targetMap.getNodeValue(varList.getFirst());
+                    return key != null && hashIndex.containsKey(key);
+                }
                 return set2.getMappings().minusCompatible(targetMap, varList);
             } else {
                 for (Mapping minus : set2.getMappings()) {

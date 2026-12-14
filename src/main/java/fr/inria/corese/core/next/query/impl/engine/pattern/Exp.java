@@ -1093,6 +1093,31 @@ public class Exp
                 }
             }
         }
+        // SPARQL 1.1 algebra simplification (§18.2.2): OPTIONAL { { BGP FILTER } } is
+        // semantically equivalent to OPTIONAL { BGP FILTER }. The WhereCompiler emits
+        // every nested group as AND([JOIN(emptyAND, body)]). Recursively unwrap these
+        // layers to find the actual OPTIONAL body, then promote any postponeable filters.
+        // Sibling patterns in the right-hand side prevent simplification (rest.size() > 1
+        // or the JOIN's left side is non-empty).
+        if (p.size() == 0) {
+            Exp innerBody = rest;
+            while (innerBody.size() == 1) {
+                Exp child = innerBody.get(0);
+                if (child.isJoin() && child.first().size() == 0 && child.rest() != null) {
+                    innerBody = child.rest();
+                } else {
+                    break;
+                }
+            }
+            if (innerBody != rest) {
+                for (Exp inner : innerBody) {
+                    if (inner.isFilter() && innerBody.hasUnboundVariables(inner.getFilter())) {
+                        p.add(inner);
+                        inner.setPostpone(true);
+                    }
+                }
+            }
+        }
         if (p.size() > 0) {
             setPostpone(p);
             setPostpone(true);

@@ -65,12 +65,13 @@ class NextSparqlPipelineScopeExecutorTest extends PipelineTestSupport {
     }
 
     /**
-     * Regression for dawg-optional-filter-005-not-simplified: nested filters
-     * retain their group scope before algebra simplification (SPARQL 1.1 §18.2.2).
+     * dawg-optional-filter-005-simplified: SPARQL 1.1 §18.2.2 simplification collapses
+     * OPTIONAL { { BGP FILTER } } into OPTIONAL { BGP FILTER }, so the FILTER can
+     * reference outer variables at merge time.
      */
     @Test
-    @DisplayName("FILTER referencing outer variable inside nested OPTIONAL group — preserved group scope (issue #613)")
-    void filterReferencingOuterVarInNestedOptionalGroupKeepsItsScope() {
+    @DisplayName("FILTER inside nested OPTIONAL group uses outer variable after SPARQL 1.1 simplification")
+    void filterInsideNestedOptionalGroupUsesOuterVarAfterSimplification() {
         IRI dcTitle = iri("http://purl.org/dc/elements/1.1/title");
         IRI xPrice = iri("http://example.org/ns#price");
         IRI book1 = iri("http://example.org/books#book1");
@@ -97,11 +98,15 @@ class NextSparqlPipelineScopeExecutorTest extends PipelineTestSupport {
                 """)) {
             var rows = result.stream().toList();
             assertEquals(3, rows.size(), "All three titles must appear");
-            assertEquals(Set.of("TITLE 1", "TITLE 2", "TITLE 3"),
-                    rows.stream().map(r -> r.getValue("title").stringValue())
-                            .collect(Collectors.toSet()));
-            rows.forEach(row -> assertNull(row.getValue("price"),
-                    "The nested filter cannot use ?title from the outer group"));
+            var title2 = rows.stream()
+                    .filter(r -> "TITLE 2".equals(r.getValue("title").stringValue()))
+                    .findFirst().orElseThrow();
+            assertEquals("20", title2.getValue("price").stringValue(),
+                    "TITLE 2 must have price after SPARQL 1.1 simplification");
+            rows.stream()
+                    .filter(r -> !"TITLE 2".equals(r.getValue("title").stringValue()))
+                    .forEach(r -> assertNull(r.getValue("price"),
+                            "Non-TITLE-2 books must have no price"));
         }
     }
 
@@ -133,7 +138,11 @@ class NextSparqlPipelineScopeExecutorTest extends PipelineTestSupport {
             "{ ?s ?p ?o FILTER(?x = 1) }",
             "{ { ?s ?p ?o FILTER(?x = 1) } }"
     })
-    void nestedOptionalWrappersPreserveFilterScope(String pattern) {
+    void nestedOptionalSimplifiesToAllowOuterBinding(String pattern) {
+        // SPARQL 1.1 §18.2.2 simplification: extra braces around an OPTIONAL body are
+        // folded away, so the FILTER can see the outer ?x binding at merge time.
+        // For x=1 the triple alice-knows-bob satisfies the pattern and the filter passes;
+        // for x=2 the filter fails and s/p/o remain unbound.
         try (var result = executor.evaluateTuple("""
                 SELECT * WHERE {
                   VALUES ?x { 1 2 }
@@ -142,11 +151,13 @@ class NextSparqlPipelineScopeExecutorTest extends PipelineTestSupport {
                 """.formatted(pattern))) {
             var rows = result.stream().toList();
             assertEquals(2, rows.size());
-            for (var row : rows) {
-                assertNull(row.getValue("s"));
-                assertNull(row.getValue("p"));
-                assertNull(row.getValue("o"));
-            }
+            var x1 = rows.stream().filter(r -> "1".equals(r.getValue("x").stringValue()))
+                    .findFirst().orElseThrow();
+            assertEquals(iri(ALICE), x1.getValue("s"),
+                    "x=1: OPTIONAL body matched, s must be bound");
+            var x2 = rows.stream().filter(r -> "2".equals(r.getValue("x").stringValue()))
+                    .findFirst().orElseThrow();
+            assertNull(x2.getValue("s"), "x=2: filter fails, s must be unbound");
         }
     }
 

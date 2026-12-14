@@ -7,6 +7,7 @@ import fr.inria.corese.core.next.data.api.term.IRI;
 import fr.inria.corese.core.next.data.api.term.Resource;
 import fr.inria.corese.core.next.data.api.term.Value;
 import fr.inria.corese.core.next.query.impl.engine.model.Edge;
+import fr.inria.corese.core.next.query.impl.engine.model.Filter;
 import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.model.NodeImpl;
 import fr.inria.corese.core.next.query.impl.engine.path.NativePropertyPathEvaluator;
@@ -429,8 +430,14 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
     }
 
     /**
-     * Like {@link #collectSimpleEdgesInto} but tolerates FILTER nodes (skips them)
+     * Like {@link #collectSimpleEdgesInto} but tolerates simple FILTER nodes (skips them)
      * so the caller can evaluate them separately via a filter callback.
+     *
+     * <p>Returns {@code false} for FILTER nodes that contain EXISTS or NOT EXISTS
+     * sub-expressions, because those require a full query evaluation context (Eval instance
+     * and WHERE-clause compiler) that is not available inside the storage iterator used by
+     * {@link #tryBGPExists} and {@link #collectBGPSharedValues}. Callers that receive
+     * {@code false} must fall back to the full evaluation path.</p>
      */
     private static boolean collectEdgesOnlyInto(Exp pattern, List<Exp> result) {
         if (pattern.isEdge()) {
@@ -439,7 +446,14 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
             return true;
         }
         if (pattern.isFilter()) {
-            return true; // filters handled by the caller's filterCallback
+            // EXISTS / NOT EXISTS filters cannot be evaluated inside the storage iterator:
+            // they require an active Eval context (Eval instance + WHERE compiler) that is
+            // only available during a full SPARQL evaluation pass.
+            Filter f = pattern.getFilter();
+            if (f != null && f.isRecExist()) {
+                return false;
+            }
+            return true; // simple filters handled by the caller's filterCallback
         }
         if (pattern.isBGP() || pattern.isBGPAnd()) {
             for (int i = 0; i < pattern.size(); i++) {

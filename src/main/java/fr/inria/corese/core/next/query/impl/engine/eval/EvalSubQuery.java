@@ -36,13 +36,21 @@ final class EvalSubQuery {
         Eval ev = engine.copy(engine.copyMemory(env, engine.getQuery(), subQuery, null), p, engine.getEvaluator(), false);
 
         // Streaming fast path: when the outer visitor is the no-op default and the subquery
-        // has no aggregation, deliver each result directly into the outer push/eval/pop loop
-        // without materialising lMap. Aggregated subqueries (GROUP BY / aggregate functions)
-        // are excluded because their results bypass resultConsumer via streamingAccumulator,
-        // making the consumer path unsafe for pre-aggregation rows.
+        // has no aggregation, ordering, deduplication, or result-window modifiers, deliver
+        // each result directly into the outer push/eval/pop loop without materialising lMap.
+        // Excluded cases:
+        //   - GROUP BY / aggregate: results bypass resultConsumer via streamingAccumulator.
+        //   - ORDER BY: requires sorting all results before delivering any.
+        //   - DISTINCT: requires cross-result deduplication before delivering any.
+        //   - LIMIT / OFFSET: require counting / skipping results, which only works via
+        //     getResults().size() — a check that is bypassed in streaming mode.
         if (engine.getVisitor() instanceof ProcessVisitorDefault
                 && subQuery.getGroupBy().isEmpty()
-                && !subQuery.isAggregate()) {
+                && !subQuery.isAggregate()
+                && !subQuery.isOrderBy()
+                && !subQuery.isDistinct()
+                && subQuery.getLimit() == Integer.MAX_VALUE
+                && subQuery.getOffset() == 0) {
             return evalStreaming(ev, p, graphNode, subQuery, data, stack, n);
         }
 

@@ -9,12 +9,15 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.Collections;
+import java.util.function.Consumer;
 
 /**
  * Evaluates SPARQL 1.1 paths in the active graph through the producer SPI.
@@ -29,10 +32,10 @@ public final class NativePropertyPathEvaluator {
 
     /**
      * Cache key for the per-evaluator transitive-closure cache.
-     * Keyed by path operand structure, includeZero flag, and traversal direction so
-     * that {@code +} and {@code *} (and forward vs inverse) each get their own TC map.
+     * Keyed by path operand structure, repetition flags, and traversal direction
+     * so {@code ?}, {@code +}, and {@code *} do not share incompatible closures.
      */
-    private record TCKey(PropertyPath operand, boolean includeZero, boolean reverse) {}
+    private record TCKey(PropertyPath operand, boolean includeZero, boolean recursive, boolean reverse) {}
 
     /**
      * Lazily-computed transitive-closure maps, non-null only when this evaluator is
@@ -128,7 +131,7 @@ public final class NativePropertyPathEvaluator {
             case PropertyPath.Inverse(PropertyPath operand) -> extractPredicates(operand);
             case PropertyPath.Alternative p -> mergePredicates(extractPredicates(p.left()), extractPredicates(p.right()));
             case PropertyPath.Sequence p -> mergePredicates(extractPredicates(p.left()), extractPredicates(p.right()));
-            case PropertyPath.Repetition(var operand, boolean includeZero, var recursive) ->
+            case PropertyPath.Repetition(var operand, boolean includeZero, var ignored) ->
                 // Zero-length paths (*, ?) require all graph nodes as potential starts;
                 // skip predicate filtering to keep the nodes set complete.
                 includeZero ? null : extractPredicates(operand);
@@ -145,23 +148,185 @@ public final class NativePropertyPathEvaluator {
         return merged;
     }
 
-    private List<Edge> matches(PropertyPathEdge pattern, Node graph, Environment environment) {
+    private Iterable<Edge> matches(PropertyPathEdge pattern, Node graph, Environment environment) {
         Node subject = resolve(pattern.subject(), environment);
         Node object = resolve(pattern.object(), environment);
+        if (pattern.subject().isConstant() && pattern.object().isConstant()
+                && subject != null && object != null
+                && pattern.path() instanceof PropertyPath.Repetition repetition) {
+            return reaches(subject, object, repetition)
+                    ? List.of(new PropertyPathEdge(subject, pattern.path(), object, graph))
+                    : List.of();
+        }
         boolean reverse = isReverse(pattern, subject, object);
         Node fixed = reverse ? object : subject;
-        Iterable<Node> starts = starts(pattern, fixed);
-        List<Edge> matches = new ArrayList<>();
-        for (Node start : starts) {
-            for (Node end : walk(pattern.path(), start, reverse)) {
-                Node source = reverse ? end : start;
-                Node target = reverse ? start : end;
-                if (compatible(object, target) && compatible(subject, source)) {
-                    matches.add(new PropertyPathEdge(source, pattern.path(), target, graph));
+        return () -> new Iterator<>() {
+            private final Iterator<Node> startIterator = starts(pattern, fixed).iterator();
+            private Iterator<Node> endIterator = Collections.emptyIterator();
+            private Edge next;
+
+            @Override
+            public boolean hasNext() {
+                if (next != null) {
+                    return true;
+                }
+                while (true) {
+                    while (endIterator.hasNext()) {
+                        Node start = currentStart;
+                        Node end = endIterator.next();
+                        Node source = reverse ? end : start;
+                        Node target = reverse ? start : end;
+                        if (compatible(object, target) && compatible(subject, source)) {
+                            next = new PropertyPathEdge(source, pattern.path(), target, graph);
+                            return true;
+                        }
+                    }
+                    if (!startIterator.hasNext()) {
+                        return false;
+                    }
+                    currentStart = startIterator.next();
+                    endIterator = walkMatches(pattern.path(), currentStart, reverse).iterator();
                 }
             }
+
+            private Node currentStart;
+
+            @Override
+            public Edge next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                Edge result = next;
+                next = null;
+                return result;
+            }
+        };
+    }
+
+    private Iterable<Node> walkMatches(PropertyPath path, Node start, boolean reverse) {
+        if (path instanceof PropertyPath.Repetition repetition) {
+            if (tcCache == null) {
+                return bfsIterable(start, repetition, reverse, null);
+            }
+            TCKey key = new TCKey(repetition.operand(), repetition.includeZero(), repetition.recursive(), reverse);
+            Map<Node, List<Node>> nodeCache = tcCache.computeIfAbsent(key, ignored -> new HashMap<>());
+            List<Node> cached = nodeCache.get(start);
+            if (cached != null) {
+                return cached;
+            }
+            return bfsIterable(start, repetition, reverse,
+                    result -> nodeCache.put(start, result));
         }
-        return matches;
+        return walk(path, start, reverse);
+    }
+
+    private Iterable<Node> bfsIterable(Node start, PropertyPath.Repetition path, boolean reverse,
+            Consumer<List<Node>> onComplete) {
+        return () -> new Iterator<>() {
+            private final Set<Node> visited = new LinkedHashSet<>();
+            private final Deque<Node> pending = new ArrayDeque<>(walk(path.operand(), start, reverse));
+            private final List<Node> emitted = onComplete == null ? null : new ArrayList<>();
+            private boolean zeroPending = path.includeZero();
+            private Node next;
+            private boolean completed;
+
+            {
+                if (path.includeZero()) {
+                    visited.add(start);
+                }
+            }
+
+            @Override
+            public boolean hasNext() {
+                if (zeroPending) {
+                    return true;
+                }
+                if (next != null) {
+                    return true;
+                }
+                while (!pending.isEmpty()) {
+                    Node candidate = pending.removeFirst();
+                    if (visited.add(candidate)) {
+                        if (path.recursive()) {
+                            pending.addAll(walk(path.operand(), candidate, reverse));
+                        }
+                        next = candidate;
+                        return true;
+                    }
+                }
+                if (!completed) {
+                    completed = true;
+                    if (onComplete != null) {
+                        onComplete.accept(List.copyOf(emitted));
+                    }
+                }
+                return false;
+            }
+
+            @Override
+            public Node next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                if (zeroPending) {
+                    zeroPending = false;
+                    if (emitted != null) {
+                        emitted.add(start);
+                    }
+                    return start;
+                }
+                Node result = next;
+                next = null;
+                if (emitted != null) {
+                    emitted.add(result);
+                }
+                return result;
+            }
+        };
+    }
+
+    /**
+     * Tests a repeated path between two fixed endpoints without constructing the
+     * complete transitive closure from either endpoint.
+     */
+    private boolean reaches(Node source, Node target, PropertyPath.Repetition path) {
+        if (source.same(target) && path.includeZero()) {
+            return true;
+        }
+        if (!path.recursive()) {
+            return walk(path.operand(), source, false).stream().anyMatch(target::same);
+        }
+
+        Set<Node> forwardVisited = new LinkedHashSet<>();
+        Set<Node> backwardVisited = new LinkedHashSet<>();
+        Set<Node> forward = new LinkedHashSet<>(List.of(source));
+        Set<Node> backward = new LinkedHashSet<>(List.of(target));
+        forwardVisited.add(source);
+        backwardVisited.add(target);
+
+        while (!forward.isEmpty() && !backward.isEmpty()) {
+            boolean expandForward = forward.size() <= backward.size();
+            Set<Node> frontier = expandForward ? forward : backward;
+            Set<Node> visited = expandForward ? forwardVisited : backwardVisited;
+            Set<Node> opposite = expandForward ? backwardVisited : forwardVisited;
+            Set<Node> next = new LinkedHashSet<>();
+            for (Node node : frontier) {
+                for (Node neighbor : walk(path.operand(), node, !expandForward)) {
+                    if (opposite.contains(neighbor)) {
+                        return true;
+                    }
+                    if (visited.add(neighbor)) {
+                        next.add(neighbor);
+                    }
+                }
+            }
+            if (expandForward) {
+                forward = next;
+            } else {
+                backward = next;
+            }
+        }
+        return false;
     }
 
     private static boolean isReverse(PropertyPathEdge pattern, Node subject, Node object) {
@@ -225,7 +390,7 @@ public final class NativePropertyPathEvaluator {
             return bfsFrom(start, path.operand(), path.includeZero(), path.recursive(), reverse);
         }
         // Shared evaluator: cache BFS results per start node so repeated calls are O(1).
-        TCKey key = new TCKey(path.operand(), path.includeZero(), reverse);
+        TCKey key = new TCKey(path.operand(), path.includeZero(), path.recursive(), reverse);
         Map<Node, List<Node>> nodeCache = tcCache.computeIfAbsent(key, k -> new HashMap<>());
         List<Node> cached = nodeCache.get(start);
         if (cached != null) return cached;
