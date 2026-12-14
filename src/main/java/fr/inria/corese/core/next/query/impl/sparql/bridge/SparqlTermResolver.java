@@ -20,6 +20,7 @@ import fr.inria.corese.core.next.query.impl.sparql.ast.VarAst;
 import fr.inria.corese.core.next.query.impl.sparql.parser.SparqlIriEscapes;
 
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -29,6 +30,15 @@ public final class SparqlTermResolver implements PlanCopyable<SparqlTermResolver
     private final PrefixHandler prefixes;
     private final String baseIri;
     private final Map<String, Node> variables = new HashMap<>();
+    /**
+     * Per-query cache for constant (non-variable) AST nodes: IRI and literal terms
+     * that appear in FILTER expressions are compiled to the same AST object instances
+     * on each query execution. Caching their resolved Nodes here avoids redundant
+     * NodeImpl.forLiteral / NodeImpl.forIRI allocations per filter evaluation
+     * (e.g. the integer constants 100 and 3 in a BSBM Q03 FILTER would otherwise
+     * produce a new Node on each of the ~8000 offer rows checked).
+     */
+    private final IdentityHashMap<TermAst, Node> constants = new IdentityHashMap<>();
 
     public SparqlTermResolver(QueryPrologueAst prologue) {
         QueryPrologueAst effectivePrologue = prologue == null ? QueryPrologueAst.empty() : prologue;
@@ -45,6 +55,8 @@ public final class SparqlTermResolver implements PlanCopyable<SparqlTermResolver
         prefixes = original.prefixes;
         baseIri = original.baseIri;
         original.variables.forEach((name, node) -> variables.put(name, copies.copy(node)));
+        // Constants are immutable query-level terms; their Nodes are shared across plan copies.
+        constants.putAll(original.constants);
     }
 
     /** Copies variable-node interning without re-resolving constants or prologues. */
@@ -79,9 +91,9 @@ public final class SparqlTermResolver implements PlanCopyable<SparqlTermResolver
             case VarAst(String name) -> variables.computeIfAbsent(name, NodeImpl::forVariable);
             case IriAst(String raw) when raw.startsWith(IOConstants.BLANK_NODE_PREFIX) ->
                     NodeImpl.forBlank(raw.substring(IOConstants.BLANK_NODE_PREFIX.length()));
-            case IriAst(String raw) -> NodeImpl.forIRI(resolveIri(raw));
-            case LiteralAst(String lexical, String lang, String datatype) -> NodeImpl.forLiteral(
-                    unquoteLexical(lexical), normalizeDatatypeIri(datatype), lang);
+            case IriAst(String raw) -> constants.computeIfAbsent(term, k -> NodeImpl.forIRI(resolveIri(raw)));
+            case LiteralAst(String lexical, String lang, String datatype) -> constants.computeIfAbsent(
+                    term, k -> NodeImpl.forLiteral(unquoteLexical(lexical), normalizeDatatypeIri(datatype), lang));
             default -> throw new IllegalArgumentException(
                     "A query term must be a variable, IRI or literal, got: "
                             + term.getClass().getSimpleName());
