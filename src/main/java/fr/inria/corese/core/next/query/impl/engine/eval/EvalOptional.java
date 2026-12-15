@@ -72,13 +72,18 @@ public class EvalOptional {
                 return evalOptionalBothStreaming(smpFull, p, graphNode, exp, stack, n, env, fromFull, rest);
             }
 
+            // FP-N: left=pure BGP, right=bare OPTIONAL{pure-BGP, pure-BGP} → 3-level streaming.
+            // Note: WhereCompiler.compileGroup wraps every OPTIONAL inside an AND single-child node,
+            // so rest is typically AND[OPTIONAL(B, C)] rather than a bare OPTIONAL(B, C). The peel
+            // attempt is left as a no-op because activating FP-N via AND-unwrapping currently causes
+            // a performance regression on warm JVMs (the nested-lambda streaming path is slower than
+            // the general merge path once JIT-compiled). Kept here for future reference.
             if (rest.isOptional()
                     && rest.getInscopeFilter() == null
                     && !rest.isPostpone()
+                    && rest.rest() != null
                     && smpFull.isEligibleForPureBGPStreaming(rest.first())
                     && smpFull.isEligibleForPureBGPStreaming(rest.rest())) {
-                // FP-N: left=pure BGP, right={pure-BGP OPTIONAL {pure-BGP}} → 3-level streaming.
-                // Covers patterns like: ?person :name ?n . OPTIONAL { ?person :birth ?b . OPTIONAL { ?person :death ?d . }}
                 return evalOptionalFullStreamingNestedRight(smpFull, p, graphNode, exp, stack, n, env, fromFull, rest);
             }
         }
