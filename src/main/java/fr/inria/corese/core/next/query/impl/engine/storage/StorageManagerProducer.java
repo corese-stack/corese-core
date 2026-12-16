@@ -1109,7 +1109,9 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
                     if (bindings.bind(queryEdge.getNode(0), t[0])
                             && bindings.bind(predicateVarNode, t[1])
                             && bindings.bind(queryEdge.getNode(1), t[2])
-                            && iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer)) {
+                            && (nextIdx >= edges.size()
+                                    ? consumer.test(bindings)
+                                    : iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer))) {
                         return true;
                     }
                 }
