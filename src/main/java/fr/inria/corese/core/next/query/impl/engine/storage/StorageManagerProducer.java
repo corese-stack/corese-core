@@ -1176,33 +1176,14 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
         }
 
         // General path: stream scan; monitor released after snapshot copy.
-        // FP-last: when this is the last BGP edge the recursive call collapses to consumer.test()
-        // which is a fast in-memory callback. visitFirst avoids Stream/snapshot-copy overhead at
-        // the cost of holding the monitor briefly — safe because the callback does no I/O or lock.
-        if (nextIdx >= edges.size()) {
-            boolean[] earlyStop = {false};
-            try {
-                storage.queries().visitFirst(sp, stmt -> {
-                    bindings.truncate(savedSize);
-                    if (bindings.bind(queryEdge.getNode(0), nodeFor(stmt.getSubject()))
-                            && bindings.bind(predicateVarNode, nodeFor(stmt.getPredicate()))
-                            && bindings.bind(queryEdge.getNode(1), nodeFor(stmt.getObject()))
-                            && consumer.test(bindings)) {
-                        earlyStop[0] = true;
-                        return true; // stop visitFirst
-                    }
-                    return false;
-                });
-            } catch (StorageException e) {
-                throw new QueryEvaluationException("BGP streaming failed: " + e.getMessage(), e);
-            } finally {
-                bindings.truncate(savedSize);
-            }
-            return earlyStop[0];
-        }
+        // Interrupt checks are amortized over 256 rows to avoid a native call per statement.
         try (Stream<Statement> stream = storage.queries().find(sp)) {
+            int checkCountdown = 256;
             for (Statement stmt : (Iterable<Statement>) stream::iterator) {
-                checkInterrupted();
+                if (--checkCountdown == 0) {
+                    checkCountdown = 256;
+                    checkInterrupted();
+                }
                 bindings.truncate(savedSize);
                 if (bindings.bind(queryEdge.getNode(0), nodeFor(stmt.getSubject()))
                         && bindings.bind(predicateVarNode, nodeFor(stmt.getPredicate()))
