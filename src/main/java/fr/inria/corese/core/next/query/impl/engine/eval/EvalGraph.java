@@ -91,8 +91,11 @@ public class EvalGraph {
                             if (ctx2 != null) {
                                 List<Node> from2 = engine.getQuery().getFrom(nextGraphName);
 
-                                // Hash join: build on GRAPH1, probe with a full GRAPH2 scan.
-                                // Avoids K×visitFirst under monitor (K = |GRAPH1 solutions|).
+                                // Hash join: build on GRAPH1, probe GRAPH2 via per-key index lookups.
+                                // Avoids a full GRAPH2 scan: for each distinct join-key value collected
+                                // from GRAPH1, forEachBGPSolutionIntoMemoryWithPrebind binds the key
+                                // variable before entering GRAPH2, letting FP-V / FP-V-PO fire an O(1)
+                                // index probe instead of streaming every GRAPH2 triple.
                                 // Prerequisite: exactly one shared unbound variable (the join key).
                                 // nodeFor() within one producer is canonical → IdentityHashMap probe is O(1).
                                 String joinVar = singleJoinVarLabel(ctx, ctx2, env);
@@ -105,27 +108,30 @@ public class EvalGraph {
                                     });
                                     if (!hashTable.isEmpty()) {
                                         final String fJoinVar = joinVar;
-                                        Function<String, Node> probeLookup = v -> fJoinVar.equals(v) ? null : env.getNode(v);
-                                        smp.forEachBGPSolution(nextGraph, from2, ctx2, probeLookup, m2 -> {
-                                            if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; return true; }
-                                            Node key = m2.getNodeValue(fJoinVar);
-                                            List<Mapping> outer = hashTable.get(key);
-                                            if (outer == null) return false;
-                                            if (!env.push(m2, n + 1)) return false;
-                                            if (!env.push(nextGraphName, nextGraph)) { env.pop(m2); return false; }
-                                            for (Mapping m1 : outer) {
-                                                if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; break; }
-                                                if (!env.push(m1, n)) continue;
-                                                if (!env.push(graphNode, graph)) { env.pop(m1); continue; }
-                                                bt[0] = engine.eval(p, gNode, stack, n + 2);
-                                                env.pop(graphNode);
-                                                env.pop(m1);
-                                                if (bt[0] < n) { earlyStop[0] = true; break; }
-                                            }
-                                            env.pop(nextGraphName);
-                                            env.pop(m2);
-                                            return earlyStop[0];
-                                        });
+                                        for (Map.Entry<Node, List<Mapping>> entry : hashTable.entrySet()) {
+                                            if (earlyStop[0]) break;
+                                            Node keyNode = entry.getKey();
+                                            List<Mapping> outerList = entry.getValue();
+                                            // Bind the join key so GRAPH2 uses an index probe (FP-V / FP-V-PO).
+                                            Function<String, Node> probeLookup = v -> fJoinVar.equals(v) ? keyNode : env.getNode(v);
+                                            smp.forEachBGPSolution(nextGraph, from2, ctx2, probeLookup, m2 -> {
+                                                if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; return true; }
+                                                if (!env.push(m2, n + 1)) return false;
+                                                if (!env.push(nextGraphName, nextGraph)) { env.pop(m2); return false; }
+                                                for (Mapping m1 : outerList) {
+                                                    if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; break; }
+                                                    if (!env.push(m1, n)) continue;
+                                                    if (!env.push(graphNode, graph)) { env.pop(m1); continue; }
+                                                    bt[0] = engine.eval(p, gNode, stack, n + 2);
+                                                    env.pop(graphNode);
+                                                    env.pop(m1);
+                                                    if (bt[0] < n) { earlyStop[0] = true; break; }
+                                                }
+                                                env.pop(nextGraphName);
+                                                env.pop(m2);
+                                                return earlyStop[0];
+                                            });
+                                        }
                                         return bt[0];
                                     }
                                 }

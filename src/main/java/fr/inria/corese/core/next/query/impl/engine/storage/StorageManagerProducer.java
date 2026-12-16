@@ -430,7 +430,7 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
     }
 
     /**
-     * Like {@link #collectSimpleEdgesInto} but tolerates simple FILTER nodes (skips them)
+     * Like but tolerates simple FILTER nodes (skips them)
      * so the caller can evaluate them separately via a filter callback.
      *
      * <p>Returns {@code false} for FILTER nodes that contain EXISTS or NOT EXISTS
