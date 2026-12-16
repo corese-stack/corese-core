@@ -1121,6 +1121,54 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
             return false;
         }
 
+        // FP-V-PO: P+O both concrete, S unbound → collect matching subjects while briefly holding
+        // the monitor, then recurse outside the lock.  Reaching here implies S is null (otherwise
+        // FP-C or FP-V would have fired).  Result sets for a given (predicate, object) pair on
+        // inner BGP edges are typically tiny (1-3 subjects); if the buffer overflows we fall
+        // through to the general path so correctness is never compromised.
+        if (sp.getPredicate() != null && sp.getObject() != null) {
+            Node[][] collected = new Node[8][];
+            int[] cnt = {0};
+            boolean[] overflow = {false};
+            try {
+                storage.queries().visitFirst(sp, stmt -> {
+                    if (cnt[0] < collected.length) {
+                        collected[cnt[0]++] = new Node[]{
+                            nodeFor(stmt.getSubject()),
+                            nodeFor(stmt.getPredicate()),
+                            nodeFor(stmt.getObject())
+                        };
+                        return false;
+                    }
+                    overflow[0] = true;
+                    return true; // buffer full — stop early, fall through to general path
+                });
+            } catch (StorageException e) {
+                throw new QueryEvaluationException("BGP streaming failed: " + e.getMessage(), e);
+            }
+            if (!overflow[0]) {
+                try {
+                    for (int i = 0; i < cnt[0]; i++) {
+                        checkInterrupted();
+                        bindings.truncate(savedSize);
+                        Node[] t = collected[i];
+                        if (bindings.bind(queryEdge.getNode(0), t[0])
+                                && bindings.bind(predicateVarNode, t[1])
+                                && bindings.bind(queryEdge.getNode(1), t[2])
+                                && (nextIdx >= edges.size()
+                                        ? consumer.test(bindings)
+                                        : iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer))) {
+                            return true;
+                        }
+                    }
+                } finally {
+                    bindings.truncate(savedSize);
+                }
+                return false;
+            }
+            // Overflow: fall through to general path
+        }
+
         // General path: stream scan; monitor released after snapshot copy.
         try (Stream<Statement> stream = storage.queries().find(sp)) {
             for (Statement stmt : (Iterable<Statement>) stream::iterator) {
