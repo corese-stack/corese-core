@@ -1176,14 +1176,9 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
         }
 
         // General path: stream scan; monitor released after snapshot copy.
-        // Interrupt checks are amortized over 256 rows to avoid a native call per statement.
         try (Stream<Statement> stream = storage.queries().find(sp)) {
-            int checkCountdown = 256;
             for (Statement stmt : (Iterable<Statement>) stream::iterator) {
-                if (--checkCountdown == 0) {
-                    checkCountdown = 256;
-                    checkInterrupted();
-                }
+                checkInterrupted();
                 bindings.truncate(savedSize);
                 if (bindings.bind(queryEdge.getNode(0), nodeFor(stmt.getSubject()))
                         && bindings.bind(predicateVarNode, nodeFor(stmt.getPredicate()))

@@ -71,9 +71,9 @@ final class StorageBindingSet {
     }
 
     void truncate(int newSize) {
-        if (newSize < queryNodes.size()) {
-            queryNodes.subList(newSize, queryNodes.size()).clear();
-            targetNodes.subList(newSize, targetNodes.size()).clear();
+        for (int i = queryNodes.size() - 1; i >= newSize; i--) {
+            queryNodes.remove(i);
+            targetNodes.remove(i);
         }
     }
 
