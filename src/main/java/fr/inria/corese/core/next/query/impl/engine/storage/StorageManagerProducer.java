@@ -1076,12 +1076,15 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
         Node predicateVarNode = StoragePatternTranslator.predicateQueryNode(queryEdge);
         final int savedSize = bindings.size();
 
-        // FP-V: last edge, S+P both concrete → collect matching nodes while briefly holding the
-        // monitor (just nodeFor() calls, no consumer invocation), then invoke consumer outside
-        // the lock so GC safepoints are not suppressed during the (potentially expensive) callback.
-        // For S+P bound the result set is typically 1-3 objects — the Node[][] stays tiny.
-        if (nextIdx >= edges.size() && sp.getSubject() != null && sp.getPredicate() != null) {
-            Node[][] collected = new Node[4][];
+        // FP-V: S+P both concrete → collect matching nodes while briefly holding the monitor
+        // (just nodeFor() calls, no consumer invocation), then invoke consumer outside the lock
+        // so GC safepoints are not suppressed during recursive descent or the solution callback.
+        // Applies to ALL edges (last and intermediate) with S+P bound: for a given (subject, predicate)
+        // pair the result set is typically 1-3 objects so the Node[][] stays tiny.
+        // Previously restricted to the last edge (nextIdx >= edges.size()) but intermediate S+P-bound
+        // edges are equally safe — the recursive consumer is not user code and holds no external locks.
+        if (sp.getSubject() != null && sp.getPredicate() != null) {
+            Node[][] collected = new Node[8][];
             int[] cnt = {0};
             try {
                 storage.queries().visitFirst(sp, stmt -> {
@@ -1106,7 +1109,7 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
                     if (bindings.bind(queryEdge.getNode(0), t[0])
                             && bindings.bind(predicateVarNode, t[1])
                             && bindings.bind(queryEdge.getNode(1), t[2])
-                            && consumer.test(bindings)) {
+                            && iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer)) {
                         return true;
                     }
                 }
