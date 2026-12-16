@@ -1086,6 +1086,7 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
         if (sp.getSubject() != null && sp.getPredicate() != null) {
             Node[][] collected = new Node[8][];
             int[] cnt = {0};
+            boolean[] overflow = {false};
             try {
                 storage.queries().visitFirst(sp, stmt -> {
                     if (cnt[0] < collected.length) {
@@ -1094,31 +1095,36 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
                             nodeFor(stmt.getPredicate()),
                             nodeFor(stmt.getObject())
                         };
+                        return false;
                     }
-                    return false; // collect all (bounded: S+P index returns few objects)
+                    overflow[0] = true;
+                    return true; // buffer full — stop early, fall through to general path
                 });
             } catch (StorageException e) {
                 throw new QueryEvaluationException("BGP streaming failed: " + e.getMessage(), e);
             }
-            // Monitor released — consumer runs GC-safely outside the lock.
-            try {
-                for (int i = 0; i < cnt[0]; i++) {
-                    checkInterrupted();
-                    bindings.truncate(savedSize);
-                    Node[] t = collected[i];
-                    if (bindings.bind(queryEdge.getNode(0), t[0])
-                            && bindings.bind(predicateVarNode, t[1])
-                            && bindings.bind(queryEdge.getNode(1), t[2])
-                            && (nextIdx >= edges.size()
-                                    ? consumer.test(bindings)
-                                    : iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer))) {
-                        return true;
+            if (!overflow[0]) {
+                // Monitor released — consumer runs GC-safely outside the lock.
+                try {
+                    for (int i = 0; i < cnt[0]; i++) {
+                        checkInterrupted();
+                        bindings.truncate(savedSize);
+                        Node[] t = collected[i];
+                        if (bindings.bind(queryEdge.getNode(0), t[0])
+                                && bindings.bind(predicateVarNode, t[1])
+                                && bindings.bind(queryEdge.getNode(1), t[2])
+                                && (nextIdx >= edges.size()
+                                        ? consumer.test(bindings)
+                                        : iterateBGPSolutions(graphNode, from, edges, nextIdx, bindings, env, consumer))) {
+                            return true;
+                        }
                     }
+                } finally {
+                    bindings.truncate(savedSize);
                 }
-            } finally {
-                bindings.truncate(savedSize);
+                return false;
             }
-            return false;
+            // Overflow: S+P maps to >8 objects — fall through to general stream path for correctness.
         }
 
         // FP-V-PO: P+O both concrete, S unbound → collect matching subjects while briefly holding
