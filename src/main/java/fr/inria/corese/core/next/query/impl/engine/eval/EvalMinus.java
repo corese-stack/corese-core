@@ -68,13 +68,19 @@ final class EvalMinus {
             Predicate<Environment> filterCb = minusFilters.isEmpty() ? null
                     : (fe) -> evalMinusFilters(minusFilters, fe, p);
 
-            // FP-1: global hash anti-join (preferred when eligible).
+            // FP-1: global hash anti-join (preferred when no FILTER on the right side).
             // Scans the right side once to collect the excluded values for the shared variable,
             // then checks each left binding against the set in O(1).  This mirrors what
             // FILTER NOT EXISTS does via buildAntiJoinSet() / collectBGPSharedValues(): one
             // sequential right-side scan is more cache-friendly than N per-binding index lookups.
+            //
+            // Skip FP-1 when the right side has FILTER expressions: the filter must then be
+            // evaluated for every right-side triple in a full scan, which is expensive.
+            // FP-2 (per-binding indexed EXISTS) is faster in this case because it restricts
+            // the scan to right-side triples that match the specific bound shared-variable value
+            // (e.g. ~9 offers per product instead of 8000 offers globally).
             Set<Node> excluded = new HashSet<>();
-            if (smp.collectBGPSharedValues(graphNode, from, rest, engine.getQuery(), sv, excluded, filterCb)) {
+            if (minusFilters.isEmpty() && smp.collectBGPSharedValues(graphNode, from, rest, engine.getQuery(), sv, excluded, filterCb)) {
                 if (logger.isTraceEnabled()) {
                     logger.trace("MINUS FP-1 (global anti-join): shared-var={} excluded-size={} filters={}",
                             sv, excluded.size(), minusFilters.size());
