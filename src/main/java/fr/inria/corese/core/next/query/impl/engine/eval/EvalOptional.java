@@ -73,18 +73,26 @@ public class EvalOptional {
             }
 
             // FP-N: left=pure BGP, right=bare OPTIONAL{pure-BGP, pure-BGP} → 3-level streaming.
-            // Note: WhereCompiler.compileGroup wraps every OPTIONAL inside an AND single-child node,
-            // so rest is typically AND[OPTIONAL(B, C)] rather than a bare OPTIONAL(B, C). The peel
-            // attempt is left as a no-op because activating FP-N via AND-unwrapping currently causes
-            // a performance regression on warm JVMs (the nested-lambda streaming path is slower than
-            // the general merge path once JIT-compiled). Kept here for future reference.
-            if (rest.isOptional()
-                    && rest.getInscopeFilter() == null
-                    && !rest.isPostpone()
-                    && rest.rest() != null
-                    && smpFull.isEligibleForPureBGPStreaming(rest.first())
-                    && smpFull.isEligibleForPureBGPStreaming(rest.rest())) {
-                return evalOptionalFullStreamingNestedRight(smpFull, p, graphNode, exp, stack, n, env, fromFull, rest);
+            // WhereCompiler.compileGroup wraps every OPTIONAL inside an AND single-child node,
+            // so rest is typically AND[OPTIONAL(B, C)] rather than a bare OPTIONAL(B, C).
+            // peelOptional() unwraps either form.
+            //
+            // Safety invariant: FP-N is only correct when innerRight does not introduce bindings
+            // for a variable that is already bound by outerLeft but NOT by innerLeft.  Violation
+            // creates the "not-well-designed" nested-optional semantic error: in the standard
+            // materialization path the inner LeftJoin can bind that variable to a *different* value,
+            // making the outer merge incompatible; in FP-N streaming that incompatibility is
+            // invisible because the variable is already in Memory from the outer left.
+            // Guard: vars(innerRight) ∩ vars(outerLeft) ⊆ vars(innerLeft).
+            Exp peeled = peelOptional(rest);
+            if (peeled != null
+                    && peeled.getInscopeFilter() == null
+                    && !peeled.isPostpone()
+                    && peeled.rest() != null
+                    && smpFull.isEligibleForPureBGPStreaming(peeled.first())
+                    && smpFull.isEligibleForPureBGPStreaming(peeled.rest())
+                    && isFpnSafe(exp.first(), peeled.first(), peeled.rest())) {
+                return evalOptionalFullStreamingNestedRight(smpFull, p, graphNode, exp, stack, n, env, fromFull, peeled);
             }
         }
 
@@ -364,6 +372,46 @@ public class EvalOptional {
             env.pop(m1);
         }
         return backtrack[0];
+    }
+
+    /**
+     * FP-N safety guard: returns {@code true} when streaming innerRight directly into Memory
+     * is semantically equivalent to materialising the inner LeftJoin first.
+     *
+     * <p>The unsafe case arises when innerRight would bind a variable ?x that is already bound
+     * by outerLeft but is NOT also bound by innerLeft.  In the standard materialisation path the
+     * inner LeftJoin can bind ?x to a different value, making the outer merge incompatible and
+     * suppressing a row.  FP-N streaming misses this because ?x is already in Memory from the
+     * outer-left probe, so innerRight sees it as a constraint rather than producing a conflicting
+     * binding.</p>
+     *
+     * <p>Formal condition: {@code vars(innerRight) ∩ vars(outerLeft) ⊆ vars(innerLeft)}.</p>
+     */
+    private static boolean isFpnSafe(Exp outerLeft, Exp innerLeft, Exp innerRight) {
+        List<Node> outerVars = outerLeft.getNodes();
+        if (outerVars.isEmpty()) return true;
+        List<Node> innerLeftVars = innerLeft.getNodes();
+        for (Node v : innerRight.getNodes()) {
+            if (outerVars.contains(v) && !innerLeftVars.contains(v)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns the bare OPTIONAL node when {@code exp} is either a bare OPTIONAL or
+     * an AND node with a single OPTIONAL child (WhereCompiler wrapping pattern).
+     * Returns {@code null} for anything else.
+     */
+    private static Exp peelOptional(Exp exp) {
+        if (exp.isOptional()) {
+            return exp;
+        }
+        if (exp.isAnd() && exp.size() == 1 && exp.get(0).isOptional()) {
+            return exp.get(0);
+        }
+        return null;
     }
 
     QueryPlan getQuery() {
