@@ -13,14 +13,12 @@ import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.spi.Matcher;
 import fr.inria.corese.core.next.query.impl.engine.spi.Producer;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * @author corby
@@ -91,49 +89,14 @@ public class EvalGraph {
                             if (ctx2 != null) {
                                 List<Node> from2 = engine.getQuery().getFrom(nextGraphName);
 
-                                // Hash join: build on GRAPH1, probe with a full GRAPH2 scan.
-                                // Avoids K×visitFirst under monitor (K = |GRAPH1 solutions|).
-                                // Prerequisite: exactly one shared unbound variable (the join key).
-                                // nodeFor() within one producer is canonical → IdentityHashMap probe is O(1).
-                                String joinVar = singleJoinVarLabel(ctx, ctx2, env);
-                                if (joinVar != null) {
-                                    IdentityHashMap<Node, List<Mapping>> hashTable = new IdentityHashMap<>(512);
-                                    smp.forEachBGPSolution(graph, from, ctx, env::getNode, m1 -> {
-                                        Node key = m1.getNodeValue(joinVar);
-                                        if (key != null) hashTable.computeIfAbsent(key, k -> new ArrayList<>()).add(m1);
-                                        return false;
-                                    });
-                                    if (!hashTable.isEmpty()) {
-                                        final String fJoinVar = joinVar;
-                                        Function<String, Node> probeLookup = v -> fJoinVar.equals(v) ? null : env.getNode(v);
-                                        smp.forEachBGPSolution(nextGraph, from2, ctx2, probeLookup, m2 -> {
-                                            if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; return true; }
-                                            Node key = m2.getNodeValue(fJoinVar);
-                                            List<Mapping> outer = hashTable.get(key);
-                                            if (outer == null) return false;
-                                            if (!env.push(m2, n + 1)) return false;
-                                            if (!env.push(nextGraphName, nextGraph)) { env.pop(m2); return false; }
-                                            for (Mapping m1 : outer) {
-                                                if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; break; }
-                                                if (!env.push(m1, n)) continue;
-                                                if (!env.push(graphNode, graph)) { env.pop(m1); continue; }
-                                                bt[0] = engine.eval(p, gNode, stack, n + 2);
-                                                env.pop(graphNode);
-                                                env.pop(m1);
-                                                if (bt[0] < n) { earlyStop[0] = true; break; }
-                                            }
-                                            env.pop(nextGraphName);
-                                            env.pop(m2);
-                                            return earlyStop[0];
-                                        });
-                                        return bt[0];
-                                    }
-                                }
-                                // Fall through to nested-loop when hash join is inapplicable.
-                                smp.forEachBGPSolution(graph, from, ctx, env::getNode, m1 -> {
+                                // Two-sided streaming: GRAPH1 bindings go directly into Memory at level n
+                                // (no Mapping allocation), GRAPH2 is probed at level n+1 with shared
+                                // variables already in Memory — the storage SP index is targeted at the
+                                // specific bound value, so GRAPH2 only iterates matching triples.
+                                // Zero Mapping allocations for either side.
+                                smp.forEachBGPSolutionIntoMemory(graph, from, ctx, env, n, () -> {
                                     if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; return true; }
-                                    if (!env.push(m1, n)) return false;
-                                    if (!env.push(graphNode, graph)) { env.pop(m1); return false; }
+                                    if (!env.push(graphNode, graph)) return false;
                                     smp.forEachBGPSolutionIntoMemoryWithPrebind(nextGraph, from2, ctx2, env, n + 1, () -> {
                                         if (stop) { bt[0] = Eval.STOP; earlyStop[0] = true; return true; }
                                         if (!env.push(nextGraphName, nextGraph)) return false;
@@ -143,8 +106,6 @@ public class EvalGraph {
                                         return earlyStop[0];
                                     });
                                     env.pop(graphNode);
-                                    env.pop(m1);
-                                    if (bt[0] < n) { earlyStop[0] = true; return true; }
                                     return earlyStop[0];
                                 });
                                 return bt[0];
