@@ -113,10 +113,9 @@ public final class DirectGroupAggregation {
             GroupKey key = GroupKey.from(mapping, groupNodes);
             groups.computeIfAbsent(key, ignored -> new GroupState(mapping, projections)).add(mapping);
         }
-        List<Mapping> representatives = new ArrayList<>(groups.size());
-        for (GroupState state : groups.values()) {
-            representatives.add(state.finish(projections));
-        }
+        List<Mapping> representatives = groups.values().stream()
+                .map(state -> state.finish(projections))
+                .toList();
         mappings.getList().clear();
         mappings.getList().addAll(representatives);
         return true;
@@ -127,7 +126,10 @@ public final class DirectGroupAggregation {
         for (Exp expression : query.getSelectFun()) {
             if (expression.isAggregate()) {
                 AggregateAst aggregate = simpleAggregate(expression);
-                String variable = aggregate.expression() instanceof VarAst varAst ? varAst.name() : null;
+                if (aggregate == null) {
+                    continue;
+                }
+                String variable = aggregate.expression() instanceof VarAst(String name) ? name : null;
                 projections.add(new Projection(expression.getNode(), variable, aggregate.function()));
             }
         }

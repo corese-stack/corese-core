@@ -18,7 +18,7 @@ public class BindAstListener extends AbstractSparqlAstListener {
     @Override
     public void exitBind(SparqlParser.BindContext ctx) {
         TermAst expression = builder().expressions().termFromExpression(ctx.expression());
-        VarAst variable = (VarAst) builder().terms().variable(ctx.var_().getText());
+        VarAst variable = builder().terms().variable(ctx.var_().getText());
         builder().addBind(new BindAst(expression, variable));
     }
 }

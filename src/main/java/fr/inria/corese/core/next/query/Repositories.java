@@ -118,6 +118,7 @@ public final class Repositories {
         return createAndLoad(repo -> repo.load(source, format));
     }
 
+    @SuppressWarnings("java:S1181") // Cleanup before rethrowing Error during repository initialization.
     private static Repository createAndLoad(Consumer<Repository> loader) {
         Repository repository = create();
         try {

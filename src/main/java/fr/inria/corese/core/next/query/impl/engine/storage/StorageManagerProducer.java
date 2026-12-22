@@ -53,6 +53,7 @@ public class StorageManagerProducer extends ProducerDefault implements QueryStat
 
     private final StorageManager storage;
     private final Map<IRI, PredicateStatistics> predicateStatsCache = new ConcurrentHashMap<>();
+    @SuppressWarnings("java:S3077") // Cached immutable StorageStatistics snapshot.
     private volatile StorageStatistics cachedStorageStats;
     private final Set<EdgeCursor> cursors = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean closed;

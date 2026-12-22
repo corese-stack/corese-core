@@ -93,6 +93,7 @@ final class SnapshotStatementSpliterator implements StatementSpliterator, AutoCl
     }
 
     @Override
+    @SuppressWarnings("java:S2589") // close() or consumer action can release snapshot during traversal.
     public void forEachRemaining(final Consumer<? super Statement> action) {
         Objects.requireNonNull(action, "action");
         if (snapshot == null) {

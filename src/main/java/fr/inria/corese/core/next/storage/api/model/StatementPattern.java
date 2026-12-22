@@ -86,7 +86,7 @@ public final class StatementPattern {
     public static StatementPattern of(Statement statement) {
         Objects.requireNonNull(statement, "statement");
         Resource context = statement.getContext();
-        return of(statement.getSubject(), statement.getPredicate(), statement.getObject(), new Resource[] { context });
+        return of(statement.getSubject(), statement.getPredicate(), statement.getObject(), context);
     }
 
     /**

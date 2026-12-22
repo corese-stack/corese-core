@@ -121,8 +121,8 @@ public final class QueryPlanner implements ExpType {
                     option = true;
                 }
 
-               // QueryPlan planning
-                exp = queryPlan(exp, varList);
+                // QueryPlan planning
+                queryPlan(exp, varList);
 
                 int size = varList.size();
 

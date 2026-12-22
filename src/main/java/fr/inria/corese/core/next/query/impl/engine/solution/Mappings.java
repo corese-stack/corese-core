@@ -211,6 +211,7 @@ public final class Mappings
         return toString(all, false, getDisplay());
     }
 
+    @SuppressWarnings("java:S1172") // Preserve public API signature.
     public String toString(boolean all, boolean ptr, int max) {
         StringBuilder sb = new StringBuilder();
         if (all && getSelect() != null) {
@@ -590,6 +591,6 @@ public final class Mappings
     }
 
     public List<Mapping> getMappingList() {
-        return list;
+        return getList();
     }
 }

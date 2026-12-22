@@ -1,7 +1,5 @@
 package fr.inria.corese.core.next.query.impl.engine.solution;
 
-import fr.inria.corese.core.next.query.api.exception.QueryTypeErrorException;
-
 import fr.inria.corese.core.next.query.impl.engine.eval.Eval;
 import fr.inria.corese.core.next.query.impl.engine.eval.Stack;
 import fr.inria.corese.core.next.query.impl.engine.event.ProcessVisitor;
@@ -9,7 +7,6 @@ import fr.inria.corese.core.next.query.impl.engine.model.BindingContext;
 import fr.inria.corese.core.next.query.impl.engine.model.Edge;
 import fr.inria.corese.core.next.query.impl.engine.model.Expr;
 import fr.inria.corese.core.next.query.impl.engine.model.ExprType;
-import fr.inria.corese.core.next.query.impl.engine.model.Filter;
 import fr.inria.corese.core.next.query.impl.engine.model.Node;
 import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.pattern.QueryPlan;

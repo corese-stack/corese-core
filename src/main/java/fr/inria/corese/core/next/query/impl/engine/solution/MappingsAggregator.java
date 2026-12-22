@@ -25,6 +25,7 @@ public final class MappingsAggregator {
     private static final int SELECT = -1;
     private static final int HAVING = -2;
 
+    @SuppressWarnings("java:S3077") // Stateless/immutable aggregator reference swapped atomically.
     private static volatile GroupAggregator groupAggregator;
 
     private final Mappings mappings;

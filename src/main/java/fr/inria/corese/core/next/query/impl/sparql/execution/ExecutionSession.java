@@ -19,6 +19,7 @@ final class ExecutionSession implements AutoCloseable {
     private final StorageManagerProducer producer;
     private final Eval eval;
 
+    @SuppressWarnings("java:S1181") // Cleanup producer before rethrowing Error during session initialization.
     ExecutionSession(StorageManager storage, ExecutionDiagnostics diagnostics) {
         Objects.requireNonNull(storage, "storage");
         StorageManagerProducer p = diagnostics == null

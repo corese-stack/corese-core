@@ -33,8 +33,6 @@ import fr.inria.corese.core.next.query.impl.engine.pattern.Exp;
 import fr.inria.corese.core.next.query.impl.engine.solution.Mapping;
 import fr.inria.corese.core.next.query.impl.engine.solution.Mappings;
 import fr.inria.corese.core.next.query.impl.engine.pattern.QueryPlan;
-import fr.inria.corese.core.next.query.impl.engine.eval.RdfTermMatcher;
-import fr.inria.corese.core.next.query.impl.engine.eval.SparqlKgramEvaluator;
 import fr.inria.corese.core.next.query.impl.engine.model.NodeImpl;
 import fr.inria.corese.core.next.query.impl.engine.storage.StorageManagerProducer;
 import fr.inria.corese.core.next.query.impl.sparql.bridge.DirectGroupAggregation;
@@ -264,6 +262,7 @@ public final class SparqlQueryExecutor {
             session = new ExecutionSession(snapshot, diagnostics);
             long initialization = diagnostics == null ? 0 : System.nanoTime();
             Mapping initial = buildInitialMapping(bindings);
+            @SuppressWarnings("java:S2095") // Ownership transferred to StreamingTupleQueryResult.
             SelectCursor cursor = ordered ? SelectCursor.orderedInput(session.eval(), query, initial)
                     : new SelectCursor(session.eval(), query, initial);
             if (diagnostics != null) diagnostics.evaluationTime(System.nanoTime() - initialization);

@@ -2,8 +2,6 @@ package fr.inria.corese.core.next.query.impl.sparql.parser;
 
 
 import fr.inria.corese.core.next.generated.antlr.SparqlParser;
-import fr.inria.corese.core.next.common.text.RdfText;
-import fr.inria.corese.core.next.data.spi.term.IRIUtils;
 import fr.inria.corese.core.next.query.api.exception.QueryEvaluationException;
 import fr.inria.corese.core.next.query.impl.sparql.ast.AddRequestAst;
 import fr.inria.corese.core.next.query.impl.sparql.ast.ClearRequestAst;

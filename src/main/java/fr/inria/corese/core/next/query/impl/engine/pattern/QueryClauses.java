@@ -1,5 +1,6 @@
 package fr.inria.corese.core.next.query.impl.engine.pattern;
 
+import fr.inria.corese.core.next.query.impl.engine.model.ExpType;
 import fr.inria.corese.core.next.query.impl.engine.model.Node;
 
 import java.util.ArrayList;
@@ -84,7 +85,7 @@ public final class QueryClauses {
         if (selectExp == null) {
             selectExp = new ArrayList<>();
         }
-        selectExp.add(Exp.create(Exp.Type.NODE, node));
+        selectExp.add(Exp.create(ExpType.Type.NODE, node));
     }
 
     public List<Exp> getSelectFun() {
@@ -122,7 +123,7 @@ public final class QueryClauses {
     }
 
     public void addOrderBy(Node node) {
-        orderBy.add(Exp.create(Exp.Type.NODE, node));
+        orderBy.add(Exp.create(ExpType.Type.NODE, node));
     }
 
     public boolean isOrderBy() {
@@ -138,7 +139,7 @@ public final class QueryClauses {
     }
 
     public void addGroupBy(Node node) {
-        groupBy.add(Exp.create(Exp.Type.NODE, node));
+        groupBy.add(Exp.create(ExpType.Type.NODE, node));
     }
 
     public boolean isGroupBy() {
@@ -296,7 +297,7 @@ public final class QueryClauses {
     }
 
     public Exp getInsert() {
-        return (construct != null) ? construct : Exp.create(Exp.Type.BGP);
+        return (construct != null) ? construct : Exp.create(ExpType.Type.BGP);
     }
 
     public boolean isInsert() {
